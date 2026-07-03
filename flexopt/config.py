@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import importlib
+import importlib.util
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from flexopt.build import build_problem, build_system
 from flexopt.core import Problem, System
-from flexopt.registry import get_system
+from flexopt.registry import get_system, register_system
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
@@ -86,9 +92,24 @@ def _quantity_specs(raw, *, spec_key: str, label: str) -> dict[str, object]:
 
 
 def _normalize_quantity_spec(spec, *, spec_key: str, name: str):
-    if spec_key == "bounds" and isinstance(spec, list):
-        return tuple(spec)
+    if spec_key == "bounds":
+        return _normalize_bounds_spec(spec, name=name)
     return spec
+
+
+def _normalize_bounds_spec(spec, *, name: str):
+    if spec is None:
+        return (-np.inf, np.inf)
+    if isinstance(spec, (list, tuple)):
+        if len(spec) != 2:
+            raise ValueError(
+                f"Bounds for '{name}' must contain exactly two values."
+            )
+        lower, upper = spec
+        lower = -np.inf if lower is None else lower
+        upper = np.inf if upper is None else upper
+        return (lower, upper)
+    raise TypeError(f"Bounds for '{name}' must be a sequence or None.")
 
 
 def _expression_specs(raw, *, label: str) -> dict[str, str]:
@@ -102,12 +123,12 @@ def _expression_specs(raw, *, label: str) -> dict[str, str]:
             if not isinstance(item, Mapping):
                 raise TypeError(f"{label} entries must be mappings.")
             name = item.get("name")
-            formula = item.get("formula")
+            expr = item.get("expr")
             if not isinstance(name, str):
                 raise TypeError(f"{label} entries must define a string name.")
-            if not isinstance(formula, str):
-                raise TypeError(f"{label} '{name}' must define a string formula.")
-            specs[name] = formula
+            if not isinstance(expr, str):
+                raise TypeError(f"{label} '{name}' must define a string expr.")
+            specs[name] = expr
         return specs
     raise TypeError(f"`{label}` must be a mapping or sequence.")
 
@@ -155,7 +176,73 @@ def _problem_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
     return _section(config, "problem") or config
 
 
-def parse_system(config: Mapping[str, Any]) -> System | None:
+def _resolve_callable(target: str, *, base_path: Path | None = None):
+    """Resolve a callable path declared in the config."""
+    target_path = Path(target)
+    candidates: list[Path] = [target_path]
+    if base_path is not None and not target_path.is_absolute():
+        candidates.insert(0, base_path / target_path)
+
+    for candidate in candidates:
+        if candidate.is_dir():
+            init_path = candidate / "__init__.py"
+            if not init_path.exists():
+                sys.path.insert(0, str(candidate.parent))
+                try:
+                    module = importlib.import_module(candidate.name)
+                finally:
+                    sys.path.pop(0)
+            else:
+                spec = importlib.util.spec_from_file_location(
+                    candidate.name,
+                    init_path,
+                    submodule_search_locations=[str(candidate)],
+                )
+                if spec is None or spec.loader is None:
+                    raise ImportError(
+                        f"Could not import callable package from {candidate}"
+                    )
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            if not hasattr(module, "solve"):
+                raise AttributeError(
+                    f"Callable package {candidate} must expose a `solve` function."
+                )
+            return getattr(module, "solve")
+
+        if candidate.suffix.lower() == ".py" or candidate.exists():
+            resolved = candidate if candidate.is_absolute() else candidate.resolve()
+            spec = importlib.util.spec_from_file_location(resolved.stem, resolved)
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Could not import callable from {resolved}")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            if not hasattr(module, "solve"):
+                raise AttributeError(
+                    f"Callable file {resolved} must expose a `solve` function."
+                )
+            return getattr(module, "solve")
+
+    if "." in target:
+        module_name, attr_name = target.rsplit(".", 1)
+        module = importlib.import_module(module_name)
+        if not hasattr(module, attr_name):
+            raise AttributeError(
+                f"Module '{module_name}' does not expose '{attr_name}'."
+            )
+        return getattr(module, attr_name)
+
+    module = importlib.import_module(target)
+    if not hasattr(module, "solve"):
+        raise AttributeError(f"Module '{target}' must expose a `solve` function.")
+    return getattr(module, "solve")
+
+
+def parse_system(
+    config: Mapping[str, Any],
+    *,
+    base_path: Path | None = None,
+) -> System | None:
     """Parse the optional system section of a config."""
     raw_system = _system_config(config)
     if not raw_system:
@@ -165,9 +252,15 @@ def parse_system(config: Mapping[str, Any]) -> System | None:
     if not system_name:
         raise ValueError("System configs must define `name`.")
 
-    function_name = raw_system.get("function")
-    if not function_name:
-        raise ValueError("System configs must define `function`.")
+    callable_target = raw_system.get("path") or raw_system.get("callable")
+    if callable_target:
+        register_system(
+            system_name,
+            _resolve_callable(str(callable_target), base_path=base_path),
+        )
+        function_name = system_name
+    else:
+        function_name = raw_system.get("function") or system_name
 
     inputs = _names(raw_system.get("inputs"), "system inputs")
     outputs = _names(raw_system.get("outputs"), "system outputs")
@@ -176,7 +269,7 @@ def parse_system(config: Mapping[str, Any]) -> System | None:
     if not outputs:
         raise ValueError("System configs must define at least one output.")
 
-    return System.build(
+    return build_system(
         name=system_name,
         inputs=inputs,
         outputs=outputs,
@@ -185,7 +278,11 @@ def parse_system(config: Mapping[str, Any]) -> System | None:
 
 
 def parse_problem(config: Mapping[str, Any], system: System | None = None) -> Problem:
-    """Parse the problem section of a config."""
+    """Parse the problem section of a config.
+
+    If no system is declared, build a minimal implicit one from the declared
+    variables and fixed inputs.
+    """
     raw_problem = _problem_config(config)
 
     variables = _quantity_specs(
@@ -198,14 +295,20 @@ def parse_problem(config: Mapping[str, Any], system: System | None = None) -> Pr
         spec_key="value",
         label="fixed_inputs",
     )
+    constants = _quantity_specs(
+        raw_problem.get("constants"),
+        spec_key="value",
+        label="constants",
+    )
 
     if not variables and "inputs" in raw_problem:
         variables, fixed_inputs = _split_input_specs(raw_problem.get("inputs"))
 
-    return Problem.build(
+    return build_problem(
         system=system,
         variables=variables,
         fixed_inputs=fixed_inputs,
+        constants=constants,
         objectives=_expression_specs(
             raw_problem.get("objectives"),
             label="objectives",
@@ -221,16 +324,24 @@ def parse_problem(config: Mapping[str, Any], system: System | None = None) -> Pr
     )
 
 
-def parse_system_and_problem(config: Mapping[str, Any]) -> tuple[System | None, Problem]:
-    """Parse a config mapping into an optional system and a problem."""
-    system = parse_system(config)
+def parse_system_and_problem(
+    config: Mapping[str, Any],
+    *,
+    base_path: Path | None = None,
+) -> tuple[System, Problem]:
+    """Parse a config mapping into a system and a problem."""
+    system = parse_system(config, base_path=base_path)
     problem = parse_problem(config, system=system)
-    return system, problem
+    return (system if system is not None else problem.system), problem
 
 
-def load_system_and_problem(path: str | Path) -> tuple[System | None, Problem]:
-    """Load and parse a config file into an optional system and a problem."""
-    return parse_system_and_problem(load_config(path))
+def load_system_and_problem(path: str | Path) -> tuple[System, Problem]:
+    """Load and parse a config file into a system and a problem."""
+    config_path = Path(path)
+    return parse_system_and_problem(
+        load_config(config_path),
+        base_path=config_path.resolve().parent,
+    )
 
 
 def load_problem(path: str | Path) -> Problem:

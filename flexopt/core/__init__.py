@@ -1,36 +1,69 @@
 """Core domain models for flexible optimization problems."""
 
-from flexopt.core.collections import ItemCollection, NamedArray
-from flexopt.core.expressions import (
-    Expression,
-    evaluate_expression,
-    referenced_symbols,
-    validate_expression,
-)
-from flexopt.core.problem import Problem
-from flexopt.core.quantities import Bounds, Quantity
-from flexopt.core.solutions import Solutions
-from flexopt.core.system import System
-from flexopt.core.evaluate import (
+from flexopt.core.evaluation import (
+    CANDIDATE_DIM,
+    Candidates,
+    EQUALITY_DIM,
     Evaluator,
+    Evaluations,
+    EXPRESSION_BACKENDS,
+    ExpressionBackend,
+    ExpressionEngine,
+    INEQUALITY_DIM,
+    INPUT_DIM,
+    OBJECTIVE_DIM,
+    OUTPUT_DIM,
+    NumExprBackend,
+    VARIABLE_DIM,
+    build_dataarray,
+    dataarray_item_names,
+    dataarray_row_to_dict,
+    dataarray_to_local_dict,
+    dataarray_to_numpy2d,
+    ensure_dataarray,
     evaluate,
 )
-
-NamedItems = ItemCollection
+from flexopt.core.expressions import (
+    Expression,
+    EqualityConstraint,
+    InequalityConstraint,
+    Objective,
+)
+from flexopt.core.problem import Problem
+from flexopt.core.quantities import Bounds, Constant, FixedInput, Symbol, Variable
+from flexopt.core.system import System
 
 __all__ = [
     "Bounds",
     "evaluate",
     "Evaluator",
     "Expression",
-    "evaluate_expression",
-    "ItemCollection",
-    "NamedArray",
-    "NamedItems",
+    "ExpressionBackend",
+    "ExpressionEngine",
+    "NumExprBackend",
+    "EXPRESSION_BACKENDS",
+    "Objective",
+    "InequalityConstraint",
+    "EqualityConstraint",
+    "CANDIDATE_DIM",
+    "VARIABLE_DIM",
+    "INPUT_DIM",
+    "OUTPUT_DIM",
+    "OBJECTIVE_DIM",
+    "INEQUALITY_DIM",
+    "EQUALITY_DIM",
+    "build_dataarray",
+    "ensure_dataarray",
+    "dataarray_to_numpy2d",
+    "dataarray_to_local_dict",
+    "dataarray_item_names",
+    "dataarray_row_to_dict",
     "Problem",
-    "Quantity",
-    "referenced_symbols",
-    "Solutions",
+    "Candidates",
+    "Evaluations",
+    "Symbol",
+    "Variable",
+    "FixedInput",
+    "Constant",
     "System",
-    "validate_expression",
 ]

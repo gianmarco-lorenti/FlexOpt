@@ -1,4 +1,4 @@
-"""Small config-driven helpers for building pymoo problems."""
+"""Small config-driven helpers for building optimization problems."""
 
 from .config import (
     load_config,
@@ -10,65 +10,80 @@ from .config import (
 )
 from .core import (
     Bounds,
+    Candidates,
     Evaluator,
+    Evaluations,
     Expression,
-    ItemCollection,
-    NamedArray,
-    NamedItems,
+    ExpressionBackend,
+    ExpressionEngine,
+    EqualityConstraint,
+    InequalityConstraint,
+    CANDIDATE_DIM,
+    EQUALITY_DIM,
+    INEQUALITY_DIM,
+    INPUT_DIM,
+    OBJECTIVE_DIM,
+    OUTPUT_DIM,
+    VARIABLE_DIM,
+    build_dataarray,
+    dataarray_row_to_dict,
+    dataarray_to_local_dict,
+    dataarray_to_numpy2d,
+    ensure_dataarray,
     Problem,
-    Quantity,
-    Solutions,
+    Objective,
+    NumExprBackend,
     System,
+    Symbol,
+    Variable,
+    FixedInput,
+    Constant,
     evaluate,
 )
+from .integrations import build, build_from_file, get, register
 from .registry import register_system, get_system
-
-
-def build_problem(*args, **kwargs):
-    """Build a pymoo problem from a core problem."""
-    from flexopt.pymoo_integration.factory import build_problem as _build
-
-    return _build(*args, **kwargs)
-
-
-def build_problem_from_file(*args, **kwargs):
-    """Build a pymoo problem from a config file."""
-    from flexopt.pymoo_integration.factory import (
-        build_problem_from_file as _build_from_file,
-    )
-
-    return _build_from_file(*args, **kwargs)
-
-
-def __getattr__(name: str):
-    if name == "PymooProblem":
-        from flexopt.pymoo_integration.problem import PymooProblem
-
-        return PymooProblem
-    raise AttributeError(f"module 'flexible_problem' has no attribute {name!r}")
-
 
 __all__ = [
     "Bounds",
+    "CANDIDATE_DIM",
+    "build",
+    "build_from_file",
+    "build_dataarray",
     "evaluate",
     "Evaluator",
     "Expression",
-    "ItemCollection",
-    "NamedArray",
-    "NamedItems",
+    "ExpressionBackend",
+    "ExpressionEngine",
+    "Objective",
+    "InequalityConstraint",
+    "EqualityConstraint",
+    "VARIABLE_DIM",
+    "INPUT_DIM",
+    "OUTPUT_DIM",
+    "OBJECTIVE_DIM",
+    "INEQUALITY_DIM",
+    "EQUALITY_DIM",
+    "ensure_dataarray",
+    "dataarray_to_numpy2d",
+    "dataarray_to_local_dict",
+    "dataarray_row_to_dict",
     "Problem",
-    "PymooProblem",
-    "Quantity",
-    "Solutions",
+    "Candidates",
+    "Evaluations",
+    "NumExprBackend",
     "System",
-    "build_problem",
-    "build_problem_from_file",
+    "Symbol",
+    "Variable",
+    "FixedInput",
+    "Constant",
     "load_config",
     "load_problem",
     "load_system_and_problem",
     "parse_problem",
     "parse_system",
     "parse_system_and_problem",
+    "get",
+    "register",
     "register_system",
     "get_system",
 ]
