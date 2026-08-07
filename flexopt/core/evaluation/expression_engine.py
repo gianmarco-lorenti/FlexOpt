@@ -35,34 +35,6 @@ class ExpressionBackend(ABC):
         """Evaluate the expression against a context."""
 
 
-class ExpressionEngine:
-    """Facade for validating and evaluating expressions."""
-
-    def __init__(self, backend: str | ExpressionBackend | None = "numexpr") -> None:
-        self._backend = _normalize_backend(backend)
-
-    def referenced_symbols(self, expression: Expression) -> set[str]:
-        return self._backend.referenced_symbols(expression)
-
-    def validate(
-        self,
-        expression: Expression,
-        allowed_symbols: set[str] | None = None,
-    ) -> None:
-        self._backend.validate(expression, allowed_symbols=allowed_symbols)
-
-    def evaluate(
-        self,
-        expression: Expression,
-        *,
-        local_dict: Mapping[str, object] | None = None,
-    ):
-        return self._backend.evaluate(
-            expression,
-            local_dict=local_dict,
-        )
-
-
 class NumExprBackend(ExpressionBackend):
     """Expression backend implemented with numexpr."""
 
@@ -134,3 +106,31 @@ def _normalize_backend(
             "Expression backend must inherit from ExpressionBackend."
         )
     return backend
+
+
+class ExpressionEngine:
+    """Facade for validating and evaluating expressions."""
+
+    def __init__(self, backend: str | ExpressionBackend | None = "numexpr") -> None:
+        self._backend = _normalize_backend(backend)
+
+    def referenced_symbols(self, expression: Expression) -> set[str]:
+        return self._backend.referenced_symbols(expression)
+
+    def validate(
+        self,
+        expression: Expression,
+        allowed_symbols: set[str] | None = None,
+    ) -> None:
+        self._backend.validate(expression, allowed_symbols=allowed_symbols)
+
+    def evaluate(
+        self,
+        expression: Expression,
+        *,
+        local_dict: Mapping[str, object] | None = None,
+    ):
+        return self._backend.evaluate(
+            expression,
+            local_dict=local_dict,
+        )

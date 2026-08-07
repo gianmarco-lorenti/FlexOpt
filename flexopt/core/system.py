@@ -5,6 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from flexopt.core._validation import (
+    validate_collection,
+    validate_name,
+    validate_unique_names,
+)
 from flexopt.core.quantities import Symbol
 
 
@@ -47,32 +52,17 @@ class System:
         return len(self.outputs)
 
     def __post_init__(self) -> None:
-        if not self.name:
-            raise ValueError("System name cannot be empty.")
-        if not isinstance(self.inputs, tuple):
-            raise TypeError("`inputs` must be a tuple of Symbol objects.")
-        for item in self.inputs:
-            if not isinstance(item, Symbol):
-                raise TypeError("`inputs` must contain Symbol objects.")
+        validate_name(self.name)
+        # check symbol containers
+        validate_collection(self.inputs, item_type=Symbol)
+        validate_collection(self.outputs, item_type=Symbol)
 
-        if not isinstance(self.outputs, tuple):
-            raise TypeError("`outputs` must be a tuple of Symbol objects.")
-        for item in self.outputs:
-            if not isinstance(item, Symbol):
-                raise TypeError("`outputs` must contain Symbol objects.")
+        # check input and output names
+        validate_unique_names(self.inputs + self.outputs)
 
+        # check system callable
         if not callable(self.system_fn):
             raise TypeError("`system_fn` must be callable.")
+        # check at least one input
         if not self.inputs:
             raise ValueError("System must define at least one input.")
-        if len({item.name for item in self.inputs}) != len(self.inputs):
-            raise ValueError("`inputs` items must have unique names.")
-        if len({item.name for item in self.outputs}) != len(self.outputs):
-            raise ValueError("`outputs` items must have unique names.")
-
-        # Keep input and output names globally unique across the system
-        input_names = tuple(item.name for item in self.inputs)
-        output_names = tuple(item.name for item in self.outputs)
-        all_names = input_names + output_names
-        if len(all_names) != len(set(all_names)):
-            raise ValueError("System inputs and outputs must have unique names.")

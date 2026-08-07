@@ -6,6 +6,10 @@ from dataclasses import dataclass
 
 import xarray as xr
 
+from flexopt.core._validation import (
+    validate_name,
+    validate_unique_values,
+)
 from flexopt.core.evaluation import (
     CANDIDATE_DIM,
     EQUALITY_DIM,
@@ -14,8 +18,16 @@ from flexopt.core.evaluation import (
     OBJECTIVE_DIM,
     OUTPUT_DIM,
     VARIABLE_DIM,
+)
+from flexopt.core.evaluation.arrays import (
     ensure_dataarray,
 )
+
+
+def _validate_string_labels(labels: object, *, label: str) -> tuple[str, ...]:
+    labels = tuple(labels)
+    validated = tuple(validate_name(item) for item in labels)
+    return validate_unique_values(validated, label=label)
 
 
 @dataclass(frozen=True)
@@ -32,9 +44,12 @@ class Candidates:
     def __post_init__(self) -> None:
         variables = ensure_dataarray(
             self.variables,
-            item_dim=VARIABLE_DIM,
+            row_dim=CANDIDATE_DIM,
+            col_dim=VARIABLE_DIM,
             label="variables",
         )
+        validate_unique_values(tuple(variables.coords[CANDIDATE_DIM].values), label=CANDIDATE_DIM)
+        _validate_string_labels(variables.coords[VARIABLE_DIM].values, label=VARIABLE_DIM)
         object.__setattr__(self, "variables", variables)
 
 
@@ -65,7 +80,14 @@ class Evaluations(Candidates):
                     raise TypeError(f"`{attribute}` must be a DataArray instance.")
                 continue
 
-            array = ensure_dataarray(value, item_dim=item_dim, label=attribute)
+            array = ensure_dataarray(
+                value,
+                row_dim=CANDIDATE_DIM,
+                col_dim=item_dim,
+                label=attribute,
+            )
+            validate_unique_values(tuple(array.coords[CANDIDATE_DIM].values), label=CANDIDATE_DIM)
+            _validate_string_labels(array.coords[item_dim].values, label=item_dim)
             if array.sizes[CANDIDATE_DIM] != self.n_points:
                 raise ValueError(
                     f"`{attribute}` must have the same number of points as `variables`."

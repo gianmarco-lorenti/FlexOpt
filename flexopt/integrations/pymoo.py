@@ -7,14 +7,17 @@ from pymoo.core.problem import ElementwiseProblem
 
 from flexopt.core import Problem, System
 from flexopt.core.evaluation import (
-    Candidates,
-    Evaluator,
+    CANDIDATE_DIM,
     INPUT_DIM,
     OUTPUT_DIM,
     VARIABLE_DIM,
+)
+from flexopt.core.evaluation.arrays import (
     build_dataarray,
     dataarray_row_to_dict,
 )
+from flexopt.core.evaluation.data import Candidates
+from flexopt.core.evaluation.evaluator import Evaluator
 
 
 class PymooProblem(ElementwiseProblem):
@@ -41,9 +44,10 @@ class PymooProblem(ElementwiseProblem):
     def _evaluate(self, x, out, *args, **kwargs):
         variables = build_dataarray(
             np.asarray(x, dtype=float),
-            items=self.problem.variables,
-            item_dim=VARIABLE_DIM,
-            candidate_labels=(0,),
+            col_labels=[item.name for item in self.problem.variables],
+            col_dim=VARIABLE_DIM,
+            row_labels=(0,),
+            row_dim=CANDIDATE_DIM,
         )
         evaluated = self.evaluator.evaluate(Candidates(variables=variables))
 
@@ -54,8 +58,16 @@ class PymooProblem(ElementwiseProblem):
             out["H"] = evaluated.eq_constraints.isel(candidate=0).values
 
         out["details"] = {
-            "inputs": dataarray_row_to_dict(evaluated.inputs, item_dim=INPUT_DIM),
-            "outputs": dataarray_row_to_dict(evaluated.outputs, item_dim=OUTPUT_DIM),
+            "inputs": dataarray_row_to_dict(
+                evaluated.inputs,
+                row_dim=CANDIDATE_DIM,
+                col_dim=INPUT_DIM,
+            ),
+            "outputs": dataarray_row_to_dict(
+                evaluated.outputs,
+                row_dim=CANDIDATE_DIM,
+                col_dim=OUTPUT_DIM,
+            ),
         }
 
 

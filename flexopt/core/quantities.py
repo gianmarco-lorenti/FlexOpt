@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from numbers import Number
 
 import numpy as np
+
+from flexopt.core._validation import validate_name, validate_numeric_scalar
 
 
 @dataclass(frozen=True)
@@ -29,12 +30,8 @@ class Bounds:
     upper: float = np.inf
 
     def __post_init__(self) -> None:
-        if not np.isscalar(self.lower) or not isinstance(self.lower, Number):
-            raise TypeError("`lower` must be a numeric scalar.")
-        if not np.isscalar(self.upper) or not isinstance(self.upper, Number):
-            raise TypeError("`upper` must be a numeric scalar.")
-        if np.isnan(self.lower) or np.isnan(self.upper):
-            raise ValueError("`lower` and `upper` cannot be NaN.")
+        validate_numeric_scalar(self.lower, label="`lower`")
+        validate_numeric_scalar(self.upper, label="`upper`")
         if self.lower > self.upper:
             raise ValueError("`lower` cannot be greater than `upper`.")
 
@@ -46,10 +43,7 @@ class Symbol:
     name: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str):
-            raise TypeError("`name` must be a string.")
-        if not self.name:
-            raise ValueError("Symbol name cannot be empty.")
+        validate_name(self.name)
 
 
 @dataclass(frozen=True)
@@ -60,10 +54,7 @@ class Variable:
     bounds: Bounds
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str):
-            raise TypeError("`name` must be a string.")
-        if not self.name:
-            raise ValueError("Variable name cannot be empty.")
+        validate_name(self.name)
         if not isinstance(self.bounds, Bounds):
             raise TypeError("`bounds` must be a Bounds instance.")
 
@@ -76,12 +67,8 @@ class FixedInput:
     value: float
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str):
-            raise TypeError("`name` must be a string.")
-        if not self.name:
-            raise ValueError("Fixed input name cannot be empty.")
-        if not np.isscalar(self.value) or not isinstance(self.value, Number):
-            raise TypeError("`value` must be a numeric scalar.")
+        validate_name(self.name)
+        validate_numeric_scalar(self.value)
 
 
 @dataclass(frozen=True)
@@ -92,9 +79,5 @@ class Constant:
     value: float
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str):
-            raise TypeError("`name` must be a string.")
-        if not self.name:
-            raise ValueError("Constant name cannot be empty.")
-        if not np.isscalar(self.value) or not isinstance(self.value, Number):
-            raise TypeError("`value` must be a numeric scalar.")
+        validate_name(self.name)
+        validate_numeric_scalar(self.value)

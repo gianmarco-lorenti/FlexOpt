@@ -12,8 +12,18 @@ lightweight config file.
 3. Register a Python function that computes outputs from the full input dict.
 4. Define objective and constraint expressions over inputs and outputs.
 
-The config stays user-facing and compact. Internally, the builder still creates
-separate `System` and `Problem` dataclasses.
+The config stays user-facing and compact. Internally, FlexOpt builds separate
+`System` and `Problem` dataclasses and then hands them to a solver-specific
+integration layer.
+
+In the current implementation, the system callable must be registered in
+Python before loading the config. The `examples/` runner shows one way to do
+that automatically from a `system.callable` field, while `function` remains the
+registry key used by FlexOpt.
+
+The config can also declare reusable scalar `constants` for expressions, which
+is handy for values like `e_ref` or `pi` that you do not want to repeat in
+multiple formulas.
 
 ## Main dataclasses
 
@@ -36,9 +46,12 @@ top of it.
     {"name": "x1", "bounds": [0.0, 3.14]},
     {"name": "x2", "value": 1.5}
   ],
+  "constants": {
+    "e_ref": 180000000.0
+  },
   "outputs": ["y1", "y2"],
-  "objectives": [{"name": "obj1", "formula": "y1"}],
-  "ineq_constraints": [{"name": "con1", "formula": "y2 - 0.5"}]
+  "objectives": [{"name": "obj1", "expr": "y1"}],
+  "ineq_constraints": [{"name": "con1", "expr": "y2 - 0.5"}]
 }
 ```
 
@@ -63,5 +76,27 @@ pip install pymoo numexpr PyYAML numpy
 Then run:
 
 ```bash
-python -m flexible_problem.examples
+python -m examples
+```
+
+The default example in `examples/` demonstrates how to wrap the TEAM 22
+`pybisol` solver in a FlexOpt system and optimize:
+
+- `b_stray_sq`
+- analytical coil volume written in the config
+
+with constraints on quench and stored energy.
+
+The example keeps the problem declarative in JSON while the runner performs
+the one-time system registration from `system.callable` before building the
+FlexOpt problem.
+
+For solver-specific backends, use the integration registry:
+
+```python
+from flexopt import load_problem
+from flexopt.integrations import build
+
+problem = load_problem("config.json")
+backend_problem = build(problem, "pymoo")
 ```

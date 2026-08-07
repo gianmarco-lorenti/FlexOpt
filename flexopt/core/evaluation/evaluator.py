@@ -15,6 +15,8 @@ from flexopt.core.evaluation import (
     OBJECTIVE_DIM,
     OUTPUT_DIM,
     VARIABLE_DIM,
+)
+from flexopt.core.evaluation.arrays import (
     build_dataarray,
     dataarray_to_local_dict,
     dataarray_to_numpy2d,
@@ -46,7 +48,8 @@ class Evaluator:
 
         variables = ensure_dataarray(
             candidates.variables,
-            item_dim=VARIABLE_DIM,
+            row_dim=CANDIDATE_DIM,
+            col_dim=VARIABLE_DIM,
             label="variables",
         )
         expected_names = tuple(item.name for item in self.problem.variables)
@@ -63,7 +66,8 @@ class Evaluator:
             context.update(
                 dataarray_to_local_dict(
                     array,
-                    item_dim=array.dims[1],
+                    row_dim=array.dims[0],
+                    col_dim=array.dims[1],
                     label=array.dims[1],
                 )
             )
@@ -102,9 +106,10 @@ class Evaluator:
             columns.append(values)
         return build_dataarray(
             np.column_stack(columns),
-            items=expressions,
-            item_dim=item_dim,
-            candidate_labels=candidate_labels,
+            col_labels=[expression.name for expression in expressions],
+            col_dim=item_dim,
+            row_labels=candidate_labels,
+            row_dim=CANDIDATE_DIM,
         )
 
     def build_full_inputs(self, variables: xr.DataArray) -> xr.DataArray:
@@ -128,13 +133,19 @@ class Evaluator:
                 )
         return build_dataarray(
             values=np.column_stack(input_columns),
-            items=self.problem.inputs,
-            item_dim=INPUT_DIM,
-            candidate_labels=candidate_labels,
+            col_labels=[item.name for item in self.problem.inputs],
+            col_dim=INPUT_DIM,
+            row_labels=candidate_labels,
+            row_dim=CANDIDATE_DIM,
         )
 
     def _evaluate_system(self, inputs: xr.DataArray) -> xr.DataArray:
-        inputs = ensure_dataarray(inputs, item_dim=INPUT_DIM, label="inputs")
+        inputs = ensure_dataarray(
+            inputs,
+            row_dim=CANDIDATE_DIM,
+            col_dim=INPUT_DIM,
+            label="inputs",
+        )
         if tuple(inputs.coords[INPUT_DIM].values) != tuple(
             item.name for item in self.problem.inputs
         ):
@@ -142,11 +153,16 @@ class Evaluator:
 
         outputs = build_dataarray(
             self.problem.system.system_fn(
-                dataarray_to_numpy2d(inputs, item_dim=INPUT_DIM)
+                dataarray_to_numpy2d(
+                    inputs,
+                    row_dim=CANDIDATE_DIM,
+                    col_dim=INPUT_DIM,
+                )
             ),
-            items=self.problem.outputs,
-            item_dim=OUTPUT_DIM,
-            candidate_labels=tuple(inputs.coords[CANDIDATE_DIM].values),
+            col_labels=[item.name for item in self.problem.outputs],
+            col_dim=OUTPUT_DIM,
+            row_labels=tuple(inputs.coords[CANDIDATE_DIM].values),
+            row_dim=CANDIDATE_DIM,
         )
         if outputs.sizes[CANDIDATE_DIM] != inputs.sizes[CANDIDATE_DIM]:
             raise ValueError("Outputs must have one row per input point.")

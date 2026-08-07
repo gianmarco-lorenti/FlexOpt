@@ -10,7 +10,7 @@ EQUALITY_DIM = "equality"
 
 from flexopt.core.evaluation.arrays import (
     build_dataarray,
-    dataarray_item_names,
+    dataarray_labels,
     dataarray_row_to_dict,
     dataarray_to_local_dict,
     dataarray_to_numpy2d,
@@ -36,7 +36,7 @@ __all__ = [
     "build_dataarray",
     "ensure_dataarray",
     "dataarray_to_numpy2d",
-    "dataarray_item_names",
+    "dataarray_labels",
     "dataarray_to_local_dict",
     "dataarray_row_to_dict",
     "Candidates",

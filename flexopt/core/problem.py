@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from flexopt.core._validation import (
+    validate_collection, 
+    validate_unique_names
+)
 from flexopt.core.evaluation.expression_engine import ExpressionEngine
 from flexopt.core.expressions import (
     EqualityConstraint,
@@ -66,96 +70,47 @@ class Problem:
         """Whether the problem defines equality constraints."""
         return bool(self.eq_constraints)
 
-    @property
-    def has_constants(self) -> bool:
-        """Whether the problem defines reusable scalar constants."""
-        return bool(self.constants)
-
-    @property
-    def has_constraints(self) -> bool:
-        """Whether the problem defines any constraints."""
-        return self.has_ineq_constraints or self.has_eq_constraints
-
     def __post_init__(self) -> None:
         if not isinstance(self.system, System):
             raise TypeError("`system` must be a System instance.")
 
-        if not isinstance(self.variables, tuple):
-            raise TypeError("`variables` must be a tuple of Variable objects.")
-        for item in self.variables:
-            if not isinstance(item, Variable):
-                raise TypeError("`variables` must contain Variable objects.")
+        # check typed collections
+        validate_collection(self.variables, item_type=Variable)
+        validate_collection(self.objectives, item_type=Objective)
+        validate_collection(self.ineq_constraints, item_type=InequalityConstraint)
+        validate_collection(self.eq_constraints, item_type=EqualityConstraint)
+        validate_collection(self.fixed_inputs, item_type=FixedInput)
+        validate_collection(self.constants, item_type=Constant)
 
-        if not isinstance(self.objectives, tuple):
-            raise TypeError("`objectives` must be a tuple of Objective objects.")
-        for item in self.objectives:
-            if not isinstance(item, Objective):
-                raise TypeError("`objectives` must contain Objective objects.")
-
-        if not isinstance(self.ineq_constraints, tuple):
-            raise TypeError(
-                "`ineq_constraints` must be a tuple of InequalityConstraint objects."
-            )
-        for item in self.ineq_constraints:
-            if not isinstance(item, InequalityConstraint):
-                raise TypeError(
-                    "`ineq_constraints` must contain InequalityConstraint objects."
-                )
-
-        if not isinstance(self.eq_constraints, tuple):
-            raise TypeError(
-                "`eq_constraints` must be a tuple of EqualityConstraint objects."
-            )
-        for item in self.eq_constraints:
-            if not isinstance(item, EqualityConstraint):
-                raise TypeError(
-                    "`eq_constraints` must contain EqualityConstraint objects."
-                )
-
-        if not isinstance(self.fixed_inputs, tuple):
-            raise TypeError("`fixed_inputs` must be a tuple of FixedInput objects.")
-        for item in self.fixed_inputs:
-            if not isinstance(item, FixedInput):
-                raise TypeError("`fixed_inputs` must contain FixedInput objects.")
-
-        if not isinstance(self.constants, tuple):
-            raise TypeError("`constants` must be a tuple of Constant objects.")
-        for item in self.constants:
-            if not isinstance(item, Constant):
-                raise TypeError("`constants` must contain Constant objects.")
-
+        # check required problem fields
         if not self.variables:
             raise ValueError("Problem must define at least one variable.")
         if not self.objectives:
             raise ValueError("Problem must define at least one objective.")
 
-        if len({item.name for item in self.fixed_inputs}) != len(self.fixed_inputs):
-            raise ValueError("`fixed_inputs` items must have unique names.")
-        if len({item.name for item in self.variables}) != len(self.variables):
-            raise ValueError("`variables` items must have unique names.")
-        if len({item.name for item in self.objectives}) != len(self.objectives):
-            raise ValueError("`objectives` items must have unique names.")
-        if len({item.name for item in self.ineq_constraints}) != len(
-            self.ineq_constraints
-        ):
-            raise ValueError("`ineq_constraints` items must have unique names.")
-        if len({item.name for item in self.eq_constraints}) != len(self.eq_constraints):
-            raise ValueError("`eq_constraints` items must have unique names.")
-        if len({item.name for item in self.constants}) != len(self.constants):
-            raise ValueError("`constants` items must have unique names.")
+        # check duplicate names
+        validate_unique_names(self.fixed_inputs)
+        validate_unique_names(self.variables)
+        validate_unique_names(self.objectives)
+        validate_unique_names(self.ineq_constraints)
+        validate_unique_names(self.eq_constraints)
+        validate_unique_names(self.constants)
 
+        # cache name sets
         variable_names = {item.name for item in self.variables}
         fixed_input_names = {item.name for item in self.fixed_inputs}
         constant_names = {item.name for item in self.constants}
         system_input_names = {item.name for item in self.system.inputs}
         system_output_names = {item.name for item in self.system.outputs}
 
+        # check fixed inputs vs variables
         if fixed_input_names & variable_names:
             overlap = ", ".join(sorted(fixed_input_names & variable_names))
             raise ValueError(
                 f"Fixed inputs and variables must be disjoint. Overlap: {overlap}."
             )
 
+        # check outputs vs inputs
         if system_output_names & (variable_names | fixed_input_names):
             overlap = ", ".join(
                 sorted(system_output_names & (variable_names | fixed_input_names))
@@ -164,6 +119,7 @@ class Problem:
                 f"System outputs must be disjoint from problem inputs. Overlap: {overlap}."
             )
 
+        # check declared system inputs
         for quantity in self.fixed_inputs:
             if quantity.name not in system_input_names:
                 raise ValueError(
@@ -176,6 +132,7 @@ class Problem:
                     f"Variable '{quantity.name}' is not declared by the system."
                 )
 
+        # check full input coverage
         missing = system_input_names - (fixed_input_names | variable_names)
         if missing:
             raise ValueError(
@@ -183,6 +140,7 @@ class Problem:
                 f"Missing: {', '.join(sorted(missing))}."
             )
 
+        # check constant clashes
         if constant_names & (system_input_names | system_output_names):
             overlap = ", ".join(
                 sorted(constant_names & (system_input_names | system_output_names))
@@ -192,6 +150,7 @@ class Problem:
                 f"Overlap: {overlap}."
             )
 
+        # check analytical expressions
         allowed_symbols = system_input_names | system_output_names | constant_names
         expression_engine = ExpressionEngine()
         for expression in (
