@@ -30,10 +30,8 @@ except BudgetExceededError as exc:
     # The termination above matches the budget, so this is only a safety net.
     print(f"Stopped by the budget: {exc}")
 
-# Read the results from the archive. The pymoo adapter archives candidates
-# before evaluating them, so a batch refused by the budget leaves unevaluated
-# entries: keep only the evaluated ones.
-evaluated = [c for c in archive if c.evaluated["objectives"]]
+# Read the results from the archive: it holds only evaluated candidates.
+evaluated = list(archive)
 F = np.array([[c.objectives[o.name] for o in problem.objectives] for c in evaluated])
 G = np.array([[c.ineq_constraints[g.name] for g in problem.ineq_constraints] for c in evaluated])
 feasible = (G <= 0).all(axis=1)
