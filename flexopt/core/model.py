@@ -1,7 +1,7 @@
 """Model interface and its independent numerical solvers."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from flexopt.core._validation import validate_collection, validate_name, validate_unique_names
 from flexopt.core.quantities import Symbol
@@ -34,6 +34,9 @@ class Model:
     solver_for_output(name):
         Return the solver producing the named output using a precomputed
         dictionary. Raise ValueError if the output name is not declared.
+    replace_solver(name, solver):
+        Return a new model where the named solver is replaced by another one
+        with the same input and output names, for example a surrogate.
 
     Returns
     -------
@@ -58,6 +61,46 @@ class Model:
         if name not in self._solver_for_output:
             raise ValueError(f"Output '{name}' is not declared by this model.")
         return self._solver_for_output[name]
+
+    def replace_solver(self, name: str, solver: Solver) -> Model:
+        """Return a copy of this model with one solver swapped for another.
+
+        Parameters
+        ----------
+        name:
+            Name of the solver to replace.
+        solver:
+            Replacement solver. Its input and output names must match those of
+            the replaced solver as sets; their order and the solver name may
+            differ. It keeps the replaced solver's position in the model.
+
+        Returns
+        -------
+        Model
+            A new model with the same name. This model is left unchanged.
+
+        Raises
+        ------
+        ValueError
+            If no solver has this name or the interfaces differ.
+        """
+        if not isinstance(solver, Solver):
+            raise TypeError("`solver` must be a Solver instance.")
+        old = next((item for item in self.solvers if item.name == name), None)
+        if old is None:
+            raise ValueError(f"Solver '{name}' is not declared by this model.")
+        # Expressions and other solvers refer to symbols by name, so matching
+        # names is what keeps the rest of the model and problem valid.
+        for label in ("inputs", "outputs"):
+            expected = {item.name for item in getattr(old, label)}
+            actual = {item.name for item in getattr(solver, label)}
+            if expected != actual:
+                raise ValueError(
+                    f"Solver '{solver.name}' must have the same {label} as '{name}'. "
+                    f"Missing: {sorted(expected - actual)}; unexpected: {sorted(actual - expected)}."
+                )
+        solvers = tuple(solver if item is old else item for item in self.solvers)
+        return replace(self, solvers=solvers)
 
     @property
     def n_inputs(self) -> int:

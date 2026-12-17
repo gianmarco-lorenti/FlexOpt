@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from flexopt.core._validation import (
     validate_collection, 
@@ -59,6 +59,9 @@ class Problem:
         Return the solvers required by an objective or constraint, in model
         declaration order. Dependencies are computed once at initialization.
         Expressions using only inputs and constants require no solvers.
+    replace_solver(name, solver):
+        Return a new problem whose model has the named solver replaced, with
+        the same variables, expressions, fixed inputs and constants.
 
     Returns
     -------
@@ -89,6 +92,16 @@ class Problem:
         if name not in self._solvers_for_target:
             raise ValueError(f"Target '{name}' is not declared by this problem.")
         return self._solvers_for_target[name]
+
+    def replace_solver(self, name: str, solver: Solver) -> Problem:
+        """Return a copy of this problem with one model solver swapped.
+
+        See Model.replace_solver() for the interface requirements. The result
+        is a distinct problem: candidates, archives and evaluators of this
+        problem cannot be used with it, which keeps results of the two apart
+        (for example true solver outputs and surrogate predictions).
+        """
+        return replace(self, model=self.model.replace_solver(name, solver))
 
     @property
     def inputs(self) -> tuple[Symbol, ...]:
