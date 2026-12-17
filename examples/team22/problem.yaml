@@ -1,0 +1,76 @@
+model:
+  name: team22
+  solvers:
+  - name: volume
+    inputs:
+    - r1
+    - r2
+    - h1
+    - h2
+    - d1
+    - d2
+    outputs:
+    - volume
+    callable: examples.team22.solvers.volume
+  - name: geometry
+    inputs:
+    - r1
+    - r2
+    - d1
+    - d2
+    outputs:
+    - geometry_overlap
+    callable: examples.team22.solvers.geometry
+  - name: pybisol
+    inputs:
+    - r1
+    - r2
+    - h1
+    - h2
+    - d1
+    - d2
+    - j1
+    - j2
+    outputs:
+    - e_tot
+    - b_stray
+    - b_stray_sq
+    - b_max1
+    - b_max2
+    callable: pybisol.solve
+problem:
+  variables:
+    r1:
+      - 1.0
+      - 4.0
+    r2:
+      - 1.8
+      - 5.0
+    h1:
+      - 0.1
+      - 1.8
+    h2:
+      - 0.1
+      - 1.8
+    d1:
+      - 0.1
+      - 0.8
+    d2:
+      - 0.1
+      - 0.8
+    j1:
+      - 10000000.0
+      - 30000000.0
+    j2:
+      - -30000000.0
+      - -10000000.0
+  constants:
+    e_ref: 180000000.0
+    delta_e_max: 0.1
+  objectives:
+    volume: volume
+    b_stray_sq: b_stray_sq
+  ineq_constraints:
+    delta_energy: abs(e_tot-e_ref)/e_ref-delta_e_max
+    geometry_overlap: geometry_overlap
+    quench: maximum(b_max1-((54.0-abs(j1/1e6))/6.4), b_max2-((54.0-abs(j2/1e6))/6.4))
