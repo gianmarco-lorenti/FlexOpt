@@ -19,6 +19,7 @@ from flexopt.core.evaluation.arrays import (
 from flexopt.core.evaluation.data import Candidate
 from flexopt.core.evaluation.archive import Archive
 from flexopt.core.evaluation.log import Log
+from flexopt.core.evaluation.budget import Budget, BudgetExceededError
 from flexopt.core.evaluation.evaluator import Evaluator, evaluate
 from flexopt.core.evaluation.expression_engine import (
     EXPRESSION_BACKENDS,
@@ -44,6 +45,8 @@ __all__ = [
     "Candidate",
     "Archive",
     "Log",
+    "Budget",
+    "BudgetExceededError",
     "Evaluator",
     "evaluate",
     "ExpressionBackend",

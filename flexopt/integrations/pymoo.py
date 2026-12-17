@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from pymoo.core.problem import Problem as PymooBaseProblem
 
-from flexopt.core import Archive, Log, Problem as FlexOptProblem, Model
+from flexopt.core import Archive, Budget, Log, Problem as FlexOptProblem, Model
 from flexopt.core.evaluation.data import Candidate
 from flexopt.core.evaluation.evaluator import Evaluator
 
@@ -18,10 +18,13 @@ class PymooProblem(PymooBaseProblem):
     archive is created when none is supplied. Only solver execution is skipped:
     pymoo's requests, evaluation flags and n_eval accounting remain its own.
     log optionally records actual solver calls through the FlexOpt evaluator.
+    budget optionally caps executed points per solver: a pymoo batch that does
+    not fit raises BudgetExceededError before any solver runs.
     """
 
     def __init__(self, problem: FlexOptProblem, *, archive: Archive | None = None,
-                 use_cache: bool = False, log: Log | None = None):
+                 use_cache: bool = False, log: Log | None = None,
+                 budget: Budget | None = None):
         if not isinstance(problem, FlexOptProblem):
             raise TypeError("`problem` must be a FlexOpt Problem instance.")
         if not isinstance(use_cache, bool):
@@ -34,7 +37,7 @@ class PymooProblem(PymooBaseProblem):
         self.problem = problem
         self.archive = Archive(problem) if archive is None and use_cache else archive
         self.use_cache = use_cache
-        self.evaluator = Evaluator(problem, log=log)
+        self.evaluator = Evaluator(problem, log=log, budget=budget)
 
         self.variables = list(problem.variables)
 
@@ -98,11 +101,13 @@ class PymooProblem(PymooBaseProblem):
 
 
 def build(problem: FlexOptProblem, model: Model | None = None, *, archive: Archive | None = None,
-          use_cache: bool = False, log: Log | None = None) -> PymooProblem:
+          use_cache: bool = False, log: Log | None = None,
+          budget: Budget | None = None) -> PymooProblem:
     """Transform a core Problem into a pymoo problem."""
     if model is not None and problem.model != model:
         raise ValueError("`problem.model` must match the passed `model`.")
-    return PymooProblem(problem=problem, archive=archive, use_cache=use_cache, log=log)
+    return PymooProblem(problem=problem, archive=archive, use_cache=use_cache, log=log,
+                        budget=budget)
 
 
 __all__ = ["PymooProblem", "build"]

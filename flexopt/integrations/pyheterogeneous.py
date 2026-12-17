@@ -7,7 +7,7 @@ from numbers import Integral
 
 import numpy as np
 
-from flexopt.core import Archive, Log, Problem
+from flexopt.core import Archive, Budget, Log, Problem
 from flexopt.integrations.pymoo import PymooProblem
 
 
@@ -28,6 +28,9 @@ class PyheterogeneousProblem(PymooProblem):
     log:
         Optional Log passed to the FlexOpt evaluator. This adapter does not
         alter pyhet scheduling, block expansion, counters or estimated costs.
+    budget:
+        Optional Budget capping executed points per solver, enforced by the
+        FlexOpt evaluator independently of pyhet's own budget counter.
 
     Notes
     -----
@@ -36,12 +39,13 @@ class PyheterogeneousProblem(PymooProblem):
     """
 
     def __init__(self, problem: Problem, *, archive: Archive | None = None,
-                 use_cache: bool = False, log: Log | None = None):
+                 use_cache: bool = False, log: Log | None = None,
+                 budget: Budget | None = None):
         if not isinstance(problem, Problem):
             raise TypeError("`problem` must be a FlexOpt Problem instance.")
         if problem.has_eq_constraints:
             raise ValueError("The pyheterogeneous integration does not support equality constraints.")
-        super().__init__(problem, archive=archive, use_cache=use_cache, log=log)
+        super().__init__(problem, archive=archive, use_cache=use_cache, log=log, budget=budget)
         # Keep external indices and internal expression names separate.
         self._target_map = {
             **{("F", i): ("objectives", item.name) for i, item in enumerate(problem.objectives)},
@@ -101,9 +105,10 @@ class PyheterogeneousProblem(PymooProblem):
 
 
 def build(problem: Problem, *, archive: Archive | None = None, use_cache: bool = False,
-          log: Log | None = None) -> PyheterogeneousProblem:
+          log: Log | None = None, budget: Budget | None = None) -> PyheterogeneousProblem:
     """Build the request adapter; pyhet owns eval_times, blocks and scheduling."""
-    return PyheterogeneousProblem(problem, archive=archive, use_cache=use_cache, log=log)
+    return PyheterogeneousProblem(problem, archive=archive, use_cache=use_cache, log=log,
+                                  budget=budget)
 
 
 __all__ = ["PyheterogeneousProblem", "build"]

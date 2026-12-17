@@ -8,6 +8,7 @@ from time import perf_counter
 
 import numpy as np
 
+from flexopt.core.evaluation.budget import Budget
 from flexopt.core.evaluation.data import Candidate
 from flexopt.core.evaluation.expression_engine import ExpressionEngine
 from flexopt.core.evaluation.log import Log
@@ -30,17 +31,30 @@ class Evaluator:
         results do not produce call records, but their requests remain recorded.
         Analytical expressions have no solver call records. No candidate cache
         is consulted automatically.
+    budget:
+        Optional Budget limiting the points executed per solver. Each request
+        is checked as a whole before any solver runs, so it is either executed
+        entirely or refused with BudgetExceededError without side effects.
+        Reused results are free; executed points are charged as attempted.
     """
 
     problem: Problem
     expression_engine: ExpressionEngine | None = None
     log: Log | None = None
+    budget: Budget | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.problem, Problem):
             raise TypeError("`problem` must be a Problem instance.")
         if self.log is not None and not isinstance(self.log, Log):
             raise TypeError("`log` must be a Log instance or None.")
+        if self.budget is not None:
+            if not isinstance(self.budget, Budget):
+                raise TypeError("`budget` must be a Budget instance or None.")
+            # A misspelled solver name would silently leave a solver unlimited.
+            unknown = set(self.budget.limits) - {item.name for item in self.problem.model.solvers}
+            if unknown:
+                raise ValueError(f"Budget limits unknown solvers: {', '.join(sorted(unknown))}.")
         if self.expression_engine is None:
             object.__setattr__(self, "expression_engine", ExpressionEngine())
         elif not isinstance(self.expression_engine, ExpressionEngine):
@@ -76,6 +90,9 @@ class Evaluator:
         self, solver: Solver, inputs: np.ndarray, *, request_id: int | None = None,
     ) -> np.ndarray:
         """Execute and validate one solver call, optionally logging its outcome."""
+        if self.budget is not None:
+            # Charge before running: a call that raises has still been attempted.
+            self.budget.charge(solver.name, len(inputs))
         started = perf_counter() if self.log is not None else None
         error = None
         try:
@@ -237,6 +254,10 @@ class Evaluator:
                 }
             request_id = self.log.begin_request(len(result), len(unique), selected_targets, counts)
         try:
+            if self.budget is not None:
+                # Refuse the whole request up front, so a budget error never
+                # leaves some solvers executed and others not.
+                self.budget.check({name: len(batch) for name, batch in batches.items()})
             self._run_solvers([
                 (solver, batches[solver.name]) for solver in self.problem.model.solvers
             ], request_id=request_id)
@@ -256,10 +277,10 @@ class Evaluator:
 
 def evaluate(
     problem: Problem, candidates: Sequence[Candidate], *, targets: Sequence[str] | None = None,
-    log: Log | None = None,
+    log: Log | None = None, budget: Budget | None = None,
 ) -> list[Candidate]:
-    """Update candidates and optionally log requests linked to solver calls.
+    """Update candidates, optionally logging and limiting solver calls.
 
     See Evaluator.evaluate() for target selection and candidate reuse behavior.
     """
-    return Evaluator(problem, log=log).evaluate(candidates, targets=targets)
+    return Evaluator(problem, log=log, budget=budget).evaluate(candidates, targets=targets)
