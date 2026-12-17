@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 import importlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,33 @@ from flexopt.core import Problem, Model, Solver
 from flexopt.registry import get_solver
 
 
+class _Yaml12Loader(yaml.SafeLoader):
+    """Safe YAML loader that reads floats with YAML 1.2 rules.
+
+    PyYAML follows YAML 1.1, where a float exponent needs a sign and a dot:
+    `1.8e8` and `1e7` are read as strings. YAML 1.2 accepts both, which is what
+    people expect when writing physical constants and bounds.
+    """
+
+
+_FLOAT_TAG = "tag:yaml.org,2002:float"
+# Copy the resolver table instead of mutating SafeLoader's shared one, so
+# yaml.safe_load elsewhere in the process keeps its usual behavior.
+_Yaml12Loader.yaml_implicit_resolvers = {
+    first: [item for item in resolvers if item[0] != _FLOAT_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+# A dot or an exponent is required, so plain integers are still read as int.
+_Yaml12Loader.add_implicit_resolver(
+    _FLOAT_TAG,
+    re.compile(r"""^(?:[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?
+                 |[-+]?[0-9]+[eE][-+]?[0-9]+
+                 |[-+]?\.(?:inf|Inf|INF)
+                 |\.(?:nan|NaN|NAN))$""", re.X),
+    list("-+0123456789."),
+)
+
+
 def load_config(path: str | Path) -> dict[str, Any]:
     """Load a JSON or YAML configuration file."""
     config_path = Path(path)
@@ -27,7 +55,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
         return json.loads(config_path.read_text())
 
     if suffix in {".yaml", ".yml"}:
-        return yaml.safe_load(config_path.read_text())
+        return yaml.load(config_path.read_text(), Loader=_Yaml12Loader)
 
     raise ValueError(f"Unsupported config format '{suffix}'. Use .json or .yaml/.yml")
 

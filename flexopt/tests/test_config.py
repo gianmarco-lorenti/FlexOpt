@@ -11,7 +11,7 @@ import numpy as np
 import yaml
 
 from flexopt import Candidate, Evaluator, parse_solver
-from flexopt.config import load_problem, parse_model, parse_model_and_problem
+from flexopt.config import load_config, load_problem, parse_model, parse_model_and_problem
 from flexopt.registry import register_solver
 
 
@@ -99,6 +99,31 @@ class ConfigTests(unittest.TestCase):
             point = Candidate(problem, {"x": 3})
             Evaluator(problem).evaluate([point], targets=["cost"])
             self.assertEqual(point.objectives, {"cost": 6})
+
+    def test_yaml_numbers_follow_yaml_1_2(self):
+        text = """
+        unsigned: 1.8e8
+        no_dot: 1e7
+        signed: -2.5E-3
+        leading_dot: .5
+        plain_int: 10
+        infinity: -.inf
+        word: e8
+        name: r1
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "numbers.yaml"
+            path.write_text(text)
+            values = load_config(path)
+        self.assertEqual(values["unsigned"], 1.8e8)
+        self.assertEqual(values["no_dot"], 1e7)
+        self.assertEqual(values["signed"], -2.5e-3)
+        self.assertEqual(values["leading_dot"], 0.5)
+        self.assertIsInstance(values["plain_int"], int)
+        self.assertEqual(values["infinity"], -np.inf)
+        self.assertEqual((values["word"], values["name"]), ("e8", "r1"))
+        # The global PyYAML loader is left untouched.
+        self.assertEqual(yaml.safe_load("x: 1e7"), {"x": "1e7"})
 
     def test_no_model_keeps_implicit_analytical_problem(self):
         _, problem = parse_model_and_problem({

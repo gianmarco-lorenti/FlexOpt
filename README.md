@@ -43,9 +43,9 @@ problem:
     h: [0.1, 1.8]
     d: [0.1, 0.8]
   fixed_inputs:
-    j: 2.0e+7
+    j: 2.0e7
   constants:
-    e_ref: 1.8e+8
+    e_ref: 1.8e8
   objectives:
     volume: volume
     stray: b_stray
@@ -70,8 +70,8 @@ Rules enforced when the problem is built:
 - target names (objectives and constraints) are unique;
 - expressions use only inputs, outputs and constants.
 
-In YAML, write exponents with a sign (`1.8e+8`, not `1.8e8`): PyYAML reads
-the unsigned form as a string, which FlexOpt rejects.
+YAML files are read with YAML 1.2 number rules, so `1.8e8` and `1e7` are
+floats (plain PyYAML would read them as strings).
 
 Equality constraints go under `eq_constraints` (`h(x) = 0`). Without a `model`
 section, the problem is purely analytical.
