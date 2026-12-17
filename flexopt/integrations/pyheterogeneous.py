@@ -21,7 +21,7 @@ class PyheterogeneousProblem(PymooProblem):
         the pyhet evaluation path and are rejected explicitly.
     archive:
         Optional Archive belonging to the exact same problem. Records fresh
-        candidates even when reuse is disabled.
+        candidates even when reuse is disabled, once they hold results.
     use_cache:
         Reuse archived candidates at exact variable values. Defaults to False.
         When True without an archive, the adapter creates one.
@@ -90,7 +90,10 @@ class PyheterogeneousProblem(PymooProblem):
         selected = self._select_targets(targets)
         candidates = self._get_candidates(X)
         names = tuple(self._target_map[target][1] for target in selected)
-        self.evaluator.evaluate(candidates, targets=names)
+        try:
+            self.evaluator.evaluate(candidates, targets=names)
+        finally:
+            self._archive(candidates)
 
         # Matrices retain pyhet's full dimensions. Unrequested columns are
         # placeholders, not additional evaluated targets.

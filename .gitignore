@@ -43,3 +43,6 @@ ENV/
 
 # Logs
 *.log
+
+# Benchmark outputs
+flexopt/benchmarks/results/

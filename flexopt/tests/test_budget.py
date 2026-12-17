@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from flexopt import Budget, BudgetExceededError, Candidate, Evaluator, Log, evaluate
+from flexopt import Archive, Budget, BudgetExceededError, Candidate, Evaluator, Log, evaluate
 from flexopt.build import build_model, build_problem, build_solver
 from flexopt.integrations.pymoo import build as build_pymoo
 
@@ -126,6 +126,37 @@ class PymooBudgetTests(unittest.TestCase):
         with self.assertRaises(BudgetExceededError):
             pymoo_problem.evaluate(np.array([[4.0]]))
         self.assertEqual(self.hifi.call_count, 2)
+
+    def test_refused_batch_leaves_the_archive_unchanged(self):
+        budget = Budget({"hifi": 2})
+        pymoo_problem = build_pymoo(self.problem, archive=Archive(self.problem), budget=budget)
+        pymoo_problem.evaluate(np.array([[1.0], [2.0]]))
+        with self.assertRaises(BudgetExceededError):
+            pymoo_problem.evaluate(np.array([[3.0]]))
+        self.assertEqual([c.variables["x"] for c in pymoo_problem.archive], [1.0, 2.0])
+
+    def test_repeated_rows_of_one_batch_are_paid_once_with_cache(self):
+        budget = Budget({"hifi": 2})
+        pymoo_problem = build_pymoo(self.problem, use_cache=True, budget=budget)
+        out = pymoo_problem.evaluate(np.array([[1.0], [2.0], [1.0]]))
+        np.testing.assert_allclose(out.ravel(), [1, 4, 1])
+        self.assertEqual(budget.used, {"hifi": 2})
+        self.assertEqual(len(pymoo_problem.archive), 2)
+
+    def test_results_paid_before_a_failure_are_archived(self):
+        failing = build_solver(name="late", inputs=["x"], outputs=["z"],
+                               solver_fn=Mock(side_effect=RuntimeError("crash")))
+        problem = build_problem(
+            model=build_model(name="m", solvers=[
+                build_solver(name="hifi", inputs=["x"], outputs=["y"], solver_fn=self.hifi),
+                failing]),
+            variables={"x": [0, 10]}, objectives={"f": "y", "g": "z"},
+        )
+        pymoo_problem = build_pymoo(problem, archive=Archive(problem))
+        with self.assertRaises(RuntimeError):
+            pymoo_problem.evaluate(np.array([[3.0]]))
+        (candidate,) = pymoo_problem.archive
+        self.assertEqual(candidate.outputs, {"y": 9.0})
 
     def test_without_cache_repeated_points_are_charged(self):
         budget = Budget({"hifi": 3})

@@ -13,9 +13,11 @@ from flexopt.core.evaluation.evaluator import Evaluator
 class PymooProblem(PymooBaseProblem):
     """Batched pymoo problem with optional candidate recording and reuse.
 
-    archive stores candidate references even with use_cache=False. With
-    use_cache=True, candidates at identical variable values are reused; an
-    archive is created when none is supplied. Only solver execution is skipped:
+    archive stores candidate references even with use_cache=False, after their
+    evaluation: only candidates with at least one computed result are added, so
+    a batch refused by the budget leaves the archive unchanged. With
+    use_cache=True, candidates at identical variable values are reused, also
+    within one batch; an archive is created when none is supplied. Only solver execution is skipped:
     pymoo's requests, evaluation flags and n_eval accounting remain its own.
     log optionally records actual solver calls through the FlexOpt evaluator.
     budget optionally caps executed points per solver: a pymoo batch that does
@@ -54,18 +56,33 @@ class PymooProblem(PymooBaseProblem):
         )
 
     def _get_candidates(self, X: np.ndarray) -> list[Candidate]:
-        """Record fresh candidates or reuse exact points according to adapter policy."""
+        """Create candidates or reuse exact points according to adapter policy."""
         names = [item.name for item in self.problem.variables]
         candidates = []
+        # New candidates are archived only after evaluation, so repeated rows
+        # of this batch must find each other here to be executed once.
+        fresh: dict[tuple[float, ...], Candidate] = {}
         for row in X:
             variables = dict(zip(names, row))
-            candidate = self.archive.get(variables) if self.use_cache else None
+            candidate = None
+            if self.use_cache:
+                key = tuple(float(value) for value in row)
+                candidate = self.archive.get(variables) or fresh.get(key)
             if candidate is None:
                 candidate = Candidate(self.problem, variables)
-                if self.archive is not None:
-                    self.archive.add(candidate)
+                if self.use_cache:
+                    fresh[key] = candidate
             candidates.append(candidate)
         return candidates
+
+    def _archive(self, candidates: list[Candidate]) -> None:
+        """Archive candidates holding results; unevaluated ones are left out."""
+        if self.archive is None:
+            return
+        for candidate in candidates:
+            # Also called after a failed request, to keep results already paid for.
+            if any(candidate.evaluated.values()):
+                self.archive.add(candidate)
 
     def _evaluate(self, X, out, *args, **kwargs):
         X = np.asarray(X, dtype=float)
@@ -74,7 +91,10 @@ class PymooProblem(PymooBaseProblem):
         if X.ndim != 2 or X.shape[1] != self.problem.n_variables:
             raise ValueError("X must have one column per problem variable.")
         candidates = self._get_candidates(X)
-        self.evaluator.evaluate(candidates)
+        try:
+            self.evaluator.evaluate(candidates)
+        finally:
+            self._archive(candidates)
 
         # Reconstruct optimizer matrices in problem declaration order, regardless
         # of the order in which individual candidate results were accumulated.
