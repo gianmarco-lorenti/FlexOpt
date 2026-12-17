@@ -8,12 +8,14 @@ from pathlib import Path
 from flexopt.core import Problem
 
 from .pymoo import build as build_pymoo
+from .pyheterogeneous import build as build_pyheterogeneous
 
 
 Builder = Callable[..., object]
 
 _INTEGRATIONS: dict[str, Builder] = {
     "pymoo": build_pymoo,
+    "pyheterogeneous": build_pyheterogeneous,
 }
 
 

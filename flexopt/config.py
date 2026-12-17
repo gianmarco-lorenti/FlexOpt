@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
-from flexopt.build import build_problem, build_system
-from flexopt.core import Problem, System
-from flexopt.registry import get_system, register_system
+from flexopt.build import build_problem, build_model, build_solver
+from flexopt.core import Problem, Model, Solver
+from flexopt.registry import get_solver
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
@@ -26,12 +27,6 @@ def load_config(path: str | Path) -> dict[str, Any]:
         return json.loads(config_path.read_text())
 
     if suffix in {".yaml", ".yml"}:
-        try:
-            import yaml
-        except ImportError as exc:
-            raise ImportError(
-                "YAML support requires PyYAML. Install it or use JSON."
-            ) from exc
         return yaml.safe_load(config_path.read_text())
 
     raise ValueError(f"Unsupported config format '{suffix}'. Use .json or .yaml/.yml")
@@ -164,14 +159,6 @@ def _split_input_specs(raw_inputs) -> tuple[dict[str, object], dict[str, object]
     return variables, fixed_inputs
 
 
-def _system_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
-    if "system" in config:
-        return _section(config, "system")
-    if "function" in config or "outputs" in config:
-        return config
-    return {}
-
-
 def _problem_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
     return _section(config, "problem") or config
 
@@ -203,7 +190,18 @@ def _resolve_callable(target: str, *, base_path: Path | None = None):
                         f"Could not import callable package from {candidate}"
                     )
                 module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
+                # Relative imports inside a package require its module entry
+                # to exist before __init__.py is executed.
+                previous = sys.modules.get(spec.name)
+                sys.modules[spec.name] = module
+                try:
+                    spec.loader.exec_module(module)
+                except Exception:
+                    if previous is None:
+                        sys.modules.pop(spec.name, None)
+                    else:
+                        sys.modules[spec.name] = previous
+                    raise
             if not hasattr(module, "solve"):
                 raise AttributeError(
                     f"Callable package {candidate} must expose a `solve` function."
@@ -238,49 +236,74 @@ def _resolve_callable(target: str, *, base_path: Path | None = None):
     return getattr(module, "solve")
 
 
-def parse_system(
+def parse_solver(
     config: Mapping[str, Any],
     *,
     base_path: Path | None = None,
-) -> System | None:
-    """Parse the optional system section of a config."""
-    raw_system = _system_config(config)
-    if not raw_system:
+) -> Solver:
+    """Build one solver from its declared interface and function source.
+
+    Required fields are name, inputs and outputs. Declare exactly one source:
+    function (registry key), callable (Python import path or filesystem path),
+    or path (filesystem path). Relative paths are resolved from base_path.
+    Files and packages expose solve(); dotted import paths name the callable.
+    Imported callables are used directly, without modifying the global registry.
+    """
+    if not isinstance(config, Mapping):
+        raise TypeError("Each solver config must be a mapping.")
+    name = config.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("Solver configs must define a non-empty string `name`.")
+    sources = [key for key in ("function", "callable", "path") if key in config]
+    if len(sources) != 1:
+        raise ValueError(f"Solver '{name}' must define exactly one of function, callable or path.")
+    source = sources[0]
+    target = config[source]
+    if not isinstance(target, str) or not target:
+        raise ValueError(f"Solver '{name}' must define a non-empty string `{source}`.")
+    inputs = _names(config.get("inputs"), "solver inputs")
+    outputs = _names(config.get("outputs"), "solver outputs")
+    solver_fn = get_solver(target) if source == "function" else _resolve_callable(target, base_path=base_path)
+    return build_solver(name=name, inputs=inputs, outputs=outputs, solver_fn=solver_fn)
+
+
+def parse_model(
+    config: Mapping[str, Any],
+    *,
+    base_path: Path | None = None,
+) -> Model | None:
+    """Parse model: {name, solvers: [...]} from a problem configuration.
+
+    Each solver is parsed by parse_solver(). Model inputs and outputs are
+    derived from its solvers and cannot be declared separately. An omitted
+    model section returns None for an implicit analytical problem.
+    """
+    if not isinstance(config, Mapping):
+        raise TypeError("Config must be a mapping.")
+    if "model" not in config:
         return None
-
-    system_name = raw_system.get("name") or config.get("name")
-    if not system_name:
-        raise ValueError("System configs must define `name`.")
-
-    callable_target = raw_system.get("path") or raw_system.get("callable")
-    if callable_target:
-        register_system(
-            system_name,
-            _resolve_callable(str(callable_target), base_path=base_path),
-        )
-        function_name = system_name
-    else:
-        function_name = raw_system.get("function") or system_name
-
-    inputs = _names(raw_system.get("inputs"), "system inputs")
-    outputs = _names(raw_system.get("outputs"), "system outputs")
-    if not inputs:
-        raise ValueError("System configs must define at least one input.")
-    if not outputs:
-        raise ValueError("System configs must define at least one output.")
-
-    return build_system(
-        name=system_name,
-        inputs=inputs,
-        outputs=outputs,
-        system_fn=get_system(function_name),
+    raw_model = _section(config, "model")
+    unknown = set(raw_model) - {"name", "solvers"}
+    if unknown:
+        raise ValueError(f"Unknown model fields: {', '.join(sorted(unknown))}.")
+    name = raw_model.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("Model configs must define a non-empty string `name`.")
+    solvers = raw_model.get("solvers")
+    if isinstance(solvers, (str, bytes)) or not isinstance(solvers, Sequence):
+        raise TypeError("`model.solvers` must be an ordered sequence of solver configs.")
+    if not solvers:
+        raise ValueError("Model configs must define at least one solver.")
+    return build_model(
+        name=name,
+        solvers=tuple(parse_solver(item, base_path=base_path) for item in solvers),
     )
 
 
-def parse_problem(config: Mapping[str, Any], system: System | None = None) -> Problem:
+def parse_problem(config: Mapping[str, Any], model: Model | None = None) -> Problem:
     """Parse the problem section of a config.
 
-    If no system is declared, build a minimal implicit one from the declared
+    If no model is declared, build a minimal implicit one from the declared
     variables and fixed inputs.
     """
     raw_problem = _problem_config(config)
@@ -305,7 +328,7 @@ def parse_problem(config: Mapping[str, Any], system: System | None = None) -> Pr
         variables, fixed_inputs = _split_input_specs(raw_problem.get("inputs"))
 
     return build_problem(
-        system=system,
+        model=model,
         variables=variables,
         fixed_inputs=fixed_inputs,
         constants=constants,
@@ -324,21 +347,21 @@ def parse_problem(config: Mapping[str, Any], system: System | None = None) -> Pr
     )
 
 
-def parse_system_and_problem(
+def parse_model_and_problem(
     config: Mapping[str, Any],
     *,
     base_path: Path | None = None,
-) -> tuple[System, Problem]:
-    """Parse a config mapping into a system and a problem."""
-    system = parse_system(config, base_path=base_path)
-    problem = parse_problem(config, system=system)
-    return (system if system is not None else problem.system), problem
+) -> tuple[Model, Problem]:
+    """Parse a config mapping into a model and a problem."""
+    model = parse_model(config, base_path=base_path)
+    problem = parse_problem(config, model=model)
+    return (model if model is not None else problem.model), problem
 
 
-def load_system_and_problem(path: str | Path) -> tuple[System, Problem]:
-    """Load and parse a config file into a system and a problem."""
+def load_model_and_problem(path: str | Path) -> tuple[Model, Problem]:
+    """Load and parse a config file into a model and a problem."""
     config_path = Path(path)
-    return parse_system_and_problem(
+    return parse_model_and_problem(
         load_config(config_path),
         base_path=config_path.resolve().parent,
     )
@@ -346,4 +369,4 @@ def load_system_and_problem(path: str | Path) -> tuple[System, Problem]:
 
 def load_problem(path: str | Path) -> Problem:
     """Load and parse a config file into a problem."""
-    return load_system_and_problem(path)[1]
+    return load_model_and_problem(path)[1]

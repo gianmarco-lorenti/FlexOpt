@@ -16,7 +16,9 @@ from flexopt.core.evaluation.arrays import (
     dataarray_to_numpy2d,
     ensure_dataarray,
 )
-from flexopt.core.evaluation.data import Candidates, Evaluations
+from flexopt.core.evaluation.data import Candidate
+from flexopt.core.evaluation.archive import Archive
+from flexopt.core.evaluation.log import Log
 from flexopt.core.evaluation.evaluator import Evaluator, evaluate
 from flexopt.core.evaluation.expression_engine import (
     EXPRESSION_BACKENDS,
@@ -39,8 +41,9 @@ __all__ = [
     "dataarray_labels",
     "dataarray_to_local_dict",
     "dataarray_row_to_dict",
-    "Candidates",
-    "Evaluations",
+    "Candidate",
+    "Archive",
+    "Log",
     "Evaluator",
     "evaluate",
     "ExpressionBackend",

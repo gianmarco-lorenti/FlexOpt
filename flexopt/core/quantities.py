@@ -38,7 +38,7 @@ class Bounds:
 
 @dataclass(frozen=True)
 class Symbol:
-    """Represent a declared system input or output symbol."""
+    """Represent a declared model input or output symbol."""
 
     name: str
 
@@ -61,7 +61,7 @@ class Variable:
 
 @dataclass(frozen=True)
 class FixedInput:
-    """Represent a system input fixed to one scalar value."""
+    """Represent a model input fixed to one scalar value."""
 
     name: str
     value: float

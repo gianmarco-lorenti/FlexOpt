@@ -8,14 +8,17 @@ from flexopt.build.quantities import (
     build_symbol,
     build_variable,
 )
-from flexopt.build.system import build_system
+from flexopt.build.model import build_model
+
+from flexopt.build.solver import build_solver
 
 __all__ = [
+    "build_solver",
     "build_bounds",
     "build_constant",
     "build_fixed_input",
     "build_problem",
     "build_symbol",
-    "build_system",
+    "build_model",
     "build_variable",
 ]

@@ -12,15 +12,15 @@ from flexopt.build.quantities import (
     build_symbol,
     build_variable,
 )
-from flexopt.core.evaluation.expression_engine import ExpressionEngine
 from flexopt.core.expressions import (
     EqualityConstraint,
-    Expression,
     InequalityConstraint,
     Objective,
 )
+from flexopt.core.evaluation.expression_engine import ExpressionEngine
 from flexopt.core.problem import Problem
-from flexopt.core.system import System
+from flexopt.core.solver import Solver
+from flexopt.core.model import Model
 
 
 def _collection(specs: Mapping[str, object], builder) -> tuple[object, ...]:
@@ -35,120 +35,9 @@ def _expression_collection(specs: Mapping[str, str], expr_type) -> tuple[object,
     return tuple(expr_type(name=name, expr=expr) for name, expr in specs.items())
 
 
-def _identity_expression_collection(
-    specs: Mapping[str, str],
-    expr_type,
-) -> tuple[object, ...]:
-    if not isinstance(specs, Mapping):
-        raise TypeError("Expression specs must be a mapping from names to exprs.")
-    return tuple(expr_type(name=name, expr=name) for name in specs)
-
-
-def _build_implicit_system_and_problem(
-    *,
-    variables: Mapping[str, object],
-    fixed_inputs: Mapping[str, object],
-    constants: Mapping[str, object],
-    objectives: Mapping[str, str],
-    ineq_constraints: Mapping[str, str],
-    eq_constraints: Mapping[str, str],
-) -> tuple[System, tuple[Objective, ...], tuple[InequalityConstraint, ...], tuple[EqualityConstraint, ...]]:
-    variable_names = tuple(variables.keys())
-    source_specs = (
-        tuple(objectives.items())
-        + tuple(ineq_constraints.items())
-        + tuple(eq_constraints.items())
-    )
-    output_names = tuple(name for name, _ in source_specs)
-    if len(output_names) != len(set(output_names)):
-        raise ValueError(
-            "Analytical objectives and constraints must have unique names."
-        )
-
-    expression_engine = ExpressionEngine()
-    source_expressions = tuple(Expression(name=name, expr=expr) for name, expr in source_specs)
-
-    fixed_values = {name: float(value) for name, value in fixed_inputs.items()}
-    constant_values = {name: float(value) for name, value in constants.items()}
-    allowed_source_symbols = set(variable_names)
-    allowed_source_symbols.update(fixed_values)
-    allowed_source_symbols.update(constant_values)
-    for expression in source_expressions:
-        expression_engine.validate(
-            expression,
-            allowed_symbols=allowed_source_symbols,
-        )
-
-    def system_fn(values):
-        array = np.asarray(values, dtype=float)
-        if array.ndim == 1:
-            array = array.reshape(1, -1)
-        if array.ndim != 2:
-            raise ValueError("System inputs must be a 2D array.")
-        if array.shape[1] != len(variable_names):
-            raise ValueError(
-                "Implicit system inputs must match the problem variables."
-            )
-
-        n_points = array.shape[0]
-        context = {
-            name: array[:, index]
-            for index, name in enumerate(variable_names)
-        }
-        context.update(
-            {
-                name: np.full(n_points, value, dtype=float)
-                for name, value in fixed_values.items()
-            }
-        )
-        context.update(
-            {
-                name: np.full(n_points, value, dtype=float)
-                for name, value in constant_values.items()
-            }
-        )
-
-        columns = []
-        for expression in source_expressions:
-            values = np.asarray(
-                expression_engine.evaluate(expression, local_dict=context),
-                dtype=float,
-            )
-            if values.ndim == 0:
-                values = np.full(n_points, float(values))
-            if values.ndim != 1:
-                raise ValueError(
-                    f"Expression '{expression.name}' must evaluate to one dimension."
-                )
-            if values.size != n_points:
-                raise ValueError(
-                    f"Expression '{expression.name}' must have one value per candidate."
-                )
-            columns.append(values)
-
-        return (
-            np.column_stack(columns)
-            if columns
-            else np.empty((n_points, 0), dtype=float)
-        )
-
-    system = System(
-        name="implicit_system",
-        inputs=tuple(build_symbol(name) for name in variable_names),
-        outputs=tuple(build_symbol(name) for name in output_names),
-        system_fn=system_fn,
-    )
-    return (
-        system,
-        _identity_expression_collection(objectives, Objective),
-        _identity_expression_collection(ineq_constraints, InequalityConstraint),
-        _identity_expression_collection(eq_constraints, EqualityConstraint),
-    )
-
-
 def build_problem(
     *,
-    system: System | None = None,
+    model: Model | None = None,
     variables: Mapping[str, object],
     objectives: Mapping[str, str],
     fixed_inputs: Mapping[str, object] | None = None,
@@ -175,27 +64,53 @@ def build_problem(
     if not isinstance(eq_constraints, Mapping):
         raise TypeError("`eq_constraints` must be a mapping from names to specs.")
 
-    if system is None:
-        system, objectives, ineq_constraints, eq_constraints = (
-            _build_implicit_system_and_problem(
-                variables=variables,
-                fixed_inputs=fixed_inputs,
-                constants=constants,
-                objectives=objectives,
-                ineq_constraints=ineq_constraints,
-                eq_constraints=eq_constraints,
-            )
+    if model is None:
+        # Preserve the implicit analytical model as an executable solver,
+        # so its inputs also define the Model interface.
+        input_names = tuple((*variables, *fixed_inputs))
+        expressions = (
+            _expression_collection(objectives, Objective)
+            + _expression_collection(ineq_constraints, InequalityConstraint)
+            + _expression_collection(eq_constraints, EqualityConstraint)
         )
-    else:
-        objectives = _expression_collection(objectives, Objective)
-        ineq_constraints = _expression_collection(
-            ineq_constraints,
-            InequalityConstraint,
+        output_names = tuple(item.name for item in expressions)
+        if len(output_names) != len(set(output_names)):
+            raise ValueError("Analytical objectives and constraints must have unique names.")
+        engine = ExpressionEngine()
+        for expression in expressions:
+            engine.validate(expression, allowed_symbols=set(input_names) | set(constants))
+
+        def analytical_fn(values):
+            context = {name: values[:, i] for i, name in enumerate(input_names)}
+            context.update({name: float(value) for name, value in constants.items()})
+            columns = []
+            for expression in expressions:
+                result = np.asarray(engine.evaluate(expression, local_dict=context), dtype=float)
+                if result.ndim == 0:
+                    result = np.full(len(values), float(result))
+                if result.shape != (len(values),):
+                    raise ValueError(f"Expression '{expression.name}' must have one value per candidate.")
+                columns.append(result)
+            return np.column_stack(columns)
+
+        model = Model(
+            name="implicit_model",
+            solvers=(Solver(
+                name="analytical",
+                inputs=tuple(build_symbol(name) for name in input_names),
+                outputs=tuple(build_symbol(name) for name in output_names),
+                solver_fn=analytical_fn,
+            ),),
         )
-        eq_constraints = _expression_collection(eq_constraints, EqualityConstraint)
+        objectives = {name: name for name in objectives}
+        ineq_constraints = {name: name for name in ineq_constraints}
+        eq_constraints = {name: name for name in eq_constraints}
+    objectives = _expression_collection(objectives, Objective)
+    ineq_constraints = _expression_collection(ineq_constraints, InequalityConstraint)
+    eq_constraints = _expression_collection(eq_constraints, EqualityConstraint)
 
     return Problem(
-        system=system,
+        model=model,
         variables=_collection(variables, build_variable),
         objectives=objectives,
         fixed_inputs=_collection(fixed_inputs, build_fixed_input),

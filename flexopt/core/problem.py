@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from flexopt.core._validation import (
     validate_collection, 
@@ -15,30 +15,90 @@ from flexopt.core.expressions import (
     Objective,
 )
 from flexopt.core.quantities import Constant, FixedInput, Symbol, Variable
-from flexopt.core.system import System
+from flexopt.core.solver import Solver
+from flexopt.core.model import Model
 
 
 @dataclass(frozen=True)
 class Problem:
-    """Describe an optimization problem built on top of a system."""
+    """Describe an optimization problem built on top of a model.
 
-    system: System
+    Parameters
+    ----------
+    model:
+        Model supplying the numerical outputs used in the expressions.
+    variables:
+        Optimized inputs and their bounds.
+    objectives:
+        Objective expressions. Target names must be unique across objectives,
+        inequality constraints and equality constraints.
+    ineq_constraints:
+        Inequality expressions following the convention g(x) <= 0.
+    eq_constraints:
+        Equality expressions following the convention h(x) = 0.
+    fixed_inputs:
+        Fixed input values. Together with variables, these must cover exactly
+        the model inputs, without overlapping each other.
+    constants:
+        Scalar parameters available in expressions, distinct from model
+        input and output names.
+
+    Attributes
+    ----------
+    inputs:
+        Input symbols exposed by the associated model.
+    outputs:
+        Output symbols exposed by the associated model.
+    targets:
+        Tuple of target names in declaration order: objectives, inequality
+        constraints, then equality constraints. Computed once at initialization.
+
+    Methods
+    -------
+    solvers_for_target(name):
+        Return the solvers required by an objective or constraint, in model
+        declaration order. Dependencies are computed once at initialization.
+        Expressions using only inputs and constants require no solvers.
+
+    Returns
+    -------
+    None
+        This dataclass stores the validated problem definition.
+    """
+
+    model: Model
     variables: tuple[Variable, ...]
     objectives: tuple[Objective, ...]
     ineq_constraints: tuple[InequalityConstraint, ...]
     eq_constraints: tuple[EqualityConstraint, ...]
     fixed_inputs: tuple[FixedInput, ...]
     constants: tuple[Constant, ...]
+    targets: tuple[str, ...] = field(init=False, compare=False)
+    _solvers_for_target: dict[str, tuple[Solver, ...]] = field(
+        init=False, repr=False, compare=False,
+    )
+
+    def solvers_for_target(self, name: str) -> tuple[Solver, ...]:
+        """Return the required solvers using the precomputed target lookup.
+
+        Raises
+        ------
+        ValueError
+            If the name is not a declared objective or constraint.
+        """
+        if name not in self._solvers_for_target:
+            raise ValueError(f"Target '{name}' is not declared by this problem.")
+        return self._solvers_for_target[name]
 
     @property
     def inputs(self) -> tuple[Symbol, ...]:
         """Declared input symbols for this problem."""
-        return self.system.inputs
+        return self.model.inputs
 
     @property
     def outputs(self) -> tuple[Symbol, ...]:
-        """Declared system outputs."""
-        return self.system.outputs
+        """Declared model outputs."""
+        return self.model.outputs
 
     @property
     def n_variables(self) -> int:
@@ -71,8 +131,9 @@ class Problem:
         return bool(self.eq_constraints)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.system, System):
-            raise TypeError("`system` must be a System instance.")
+        """Validate the definition and derive solver dependencies per target."""
+        if not isinstance(self.model, Model):
+            raise TypeError("`model` must be a Model instance.")
 
         # check typed collections
         validate_collection(self.variables, item_type=Variable)
@@ -91,17 +152,17 @@ class Problem:
         # check duplicate names
         validate_unique_names(self.fixed_inputs)
         validate_unique_names(self.variables)
-        validate_unique_names(self.objectives)
-        validate_unique_names(self.ineq_constraints)
-        validate_unique_names(self.eq_constraints)
+        # A target name identifies one expression, regardless of its category.
+        expressions = self.objectives + self.ineq_constraints + self.eq_constraints
+        validate_unique_names(expressions)
         validate_unique_names(self.constants)
 
         # cache name sets
         variable_names = {item.name for item in self.variables}
         fixed_input_names = {item.name for item in self.fixed_inputs}
         constant_names = {item.name for item in self.constants}
-        system_input_names = {item.name for item in self.system.inputs}
-        system_output_names = {item.name for item in self.system.outputs}
+        model_input_names = {item.name for item in self.model.inputs}
+        model_output_names = {item.name for item in self.model.outputs}
 
         # check fixed inputs vs variables
         if fixed_input_names & variable_names:
@@ -111,51 +172,68 @@ class Problem:
             )
 
         # check outputs vs inputs
-        if system_output_names & (variable_names | fixed_input_names):
+        if model_output_names & (variable_names | fixed_input_names):
             overlap = ", ".join(
-                sorted(system_output_names & (variable_names | fixed_input_names))
+                sorted(model_output_names & (variable_names | fixed_input_names))
             )
             raise ValueError(
-                f"System outputs must be disjoint from problem inputs. Overlap: {overlap}."
+                f"Model outputs must be disjoint from problem inputs. Overlap: {overlap}."
             )
 
-        # check declared system inputs
+        # check declared model inputs
         for quantity in self.fixed_inputs:
-            if quantity.name not in system_input_names:
+            if quantity.name not in model_input_names:
                 raise ValueError(
-                    f"Fixed input '{quantity.name}' is not declared by the system."
+                    f"Fixed input '{quantity.name}' is not declared by the model."
                 )
 
         for quantity in self.variables:
-            if quantity.name not in system_input_names:
+            if quantity.name not in model_input_names:
                 raise ValueError(
-                    f"Variable '{quantity.name}' is not declared by the system."
+                    f"Variable '{quantity.name}' is not declared by the model."
                 )
 
         # check full input coverage
-        missing = system_input_names - (fixed_input_names | variable_names)
+        missing = model_input_names - (fixed_input_names | variable_names)
         if missing:
             raise ValueError(
-                "Fixed inputs and variables must cover every system input. "
+                "Fixed inputs and variables must cover every model input. "
                 f"Missing: {', '.join(sorted(missing))}."
             )
 
         # check constant clashes
-        if constant_names & (system_input_names | system_output_names):
+        if constant_names & (model_input_names | model_output_names):
             overlap = ", ".join(
-                sorted(constant_names & (system_input_names | system_output_names))
+                sorted(constant_names & (model_input_names | model_output_names))
             )
             raise ValueError(
-                f"Constants must be disjoint from system inputs and outputs. "
+                f"Constants must be disjoint from model inputs and outputs. "
                 f"Overlap: {overlap}."
             )
 
         # check analytical expressions
-        allowed_symbols = system_input_names | system_output_names | constant_names
+        allowed_symbols = model_input_names | model_output_names | constant_names
         expression_engine = ExpressionEngine()
-        for expression in (
-            tuple(self.objectives)
-            + tuple(self.ineq_constraints)
-            + tuple(self.eq_constraints)
-        ):
+        solvers_by_target = {}
+        for expression in expressions:
             expression_engine.validate(expression, allowed_symbols=allowed_symbols)
+            # Only model outputs require numerical solvers; inputs and
+            # constants are already available to analytical expressions.
+            required_outputs = (
+                expression_engine.referenced_symbols(expression) & model_output_names
+            )
+            required_solver_names = {
+                self.model.solver_for_output(name).name
+                for name in required_outputs
+            }
+            # Preserve model order and include each solver only once, even
+            # when several of its outputs occur in the same expression.
+            solvers_by_target[expression.name] = tuple(
+                solver for solver in self.model.solvers
+                if solver.name in required_solver_names
+            )
+
+        # Keep derived data out of the constructor and expose a lookup method,
+        # following the same convention as Model's output-to-solver mapping.
+        object.__setattr__(self, "_solvers_for_target", solvers_by_target)
+        object.__setattr__(self, "targets", tuple(item.name for item in expressions))

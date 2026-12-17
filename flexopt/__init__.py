@@ -3,16 +3,18 @@
 from .config import (
     load_config,
     load_problem,
-    load_system_and_problem,
+    load_model_and_problem,
     parse_problem,
-    parse_system,
-    parse_system_and_problem,
+    parse_model,
+    parse_solver,
+    parse_model_and_problem,
 )
 from .core import (
     Bounds,
-    Candidates,
+    Candidate,
+    Archive,
+    Log,
     Evaluator,
-    Evaluations,
     Expression,
     ExpressionBackend,
     ExpressionEngine,
@@ -34,7 +36,7 @@ from .core import (
     Problem,
     Objective,
     NumExprBackend,
-    System,
+    Model,
     Symbol,
     Variable,
     FixedInput,
@@ -42,9 +44,12 @@ from .core import (
     evaluate,
 )
 from .integrations import build, build_from_file, get, register
-from .registry import register_system, get_system
+from .registry import register_solver, get_solver
+
+from .core.solver import Solver
 
 __all__ = [
+    "Solver",
     "Bounds",
     "CANDIDATE_DIM",
     "build",
@@ -70,22 +75,24 @@ __all__ = [
     "dataarray_labels",
     "dataarray_row_to_dict",
     "Problem",
-    "Candidates",
-    "Evaluations",
+    "Candidate",
+    "Archive",
+    "Log",
     "NumExprBackend",
-    "System",
+    "Model",
     "Symbol",
     "Variable",
     "FixedInput",
     "Constant",
     "load_config",
     "load_problem",
-    "load_system_and_problem",
+    "load_model_and_problem",
     "parse_problem",
-    "parse_system",
-    "parse_system_and_problem",
+    "parse_model",
+    "parse_solver",
+    "parse_model_and_problem",
     "get",
     "register",
-    "register_system",
-    "get_system",
+    "register_solver",
+    "get_solver",
 ]

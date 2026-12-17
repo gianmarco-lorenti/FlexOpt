@@ -1,217 +1,265 @@
-"""Runtime evaluation for optimization problems."""
+"""Vectorized solver execution for candidates with partial evaluation state."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from time import perf_counter
 
 import numpy as np
-import xarray as xr
 
-from flexopt.core.evaluation import (
-    CANDIDATE_DIM,
-    EQUALITY_DIM,
-    INPUT_DIM,
-    INEQUALITY_DIM,
-    OBJECTIVE_DIM,
-    OUTPUT_DIM,
-    VARIABLE_DIM,
-)
-from flexopt.core.evaluation.arrays import (
-    build_dataarray,
-    dataarray_to_local_dict,
-    dataarray_to_numpy2d,
-    ensure_dataarray,
-)
-from flexopt.core.evaluation.data import Candidates, Evaluations
+from flexopt.core.evaluation.data import Candidate
 from flexopt.core.evaluation.expression_engine import ExpressionEngine
+from flexopt.core.evaluation.log import Log
 from flexopt.core.problem import Problem
+from flexopt.core.solver import Solver
 
 
 @dataclass(frozen=True)
 class Evaluator:
-    """Evaluate candidate points for one problem."""
+    """Evaluate requested targets, accumulating results on individual candidates.
+
+    Parameters
+    ----------
+    problem:
+        Problem defining the solver and expression evaluations.
+    expression_engine:
+        Optional expression engine; the default engine is created when omitted.
+    log:
+        Optional Log recording requests linked to actual solver calls. Reused
+        results do not produce call records, but their requests remain recorded.
+        Analytical expressions have no solver call records. No candidate cache
+        is consulted automatically.
+    """
 
     problem: Problem
     expression_engine: ExpressionEngine | None = None
+    log: Log | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.problem, Problem):
             raise TypeError("`problem` must be a Problem instance.")
+        if self.log is not None and not isinstance(self.log, Log):
+            raise TypeError("`log` must be a Log instance or None.")
         if self.expression_engine is None:
             object.__setattr__(self, "expression_engine", ExpressionEngine())
         elif not isinstance(self.expression_engine, ExpressionEngine):
             raise TypeError("`expression_engine` must be an ExpressionEngine instance.")
 
-    def _ensure_variables(self, candidates: Candidates) -> xr.DataArray:
-        if not isinstance(candidates, Candidates):
-            raise TypeError("`candidates` must be a Candidates instance.")
+    def _select_targets(self, targets: Sequence[str] | None) -> tuple[str, ...]:
+        """Validate requested names and return them in problem declaration order."""
+        if targets is None:
+            return self.problem.targets
+        if isinstance(targets, (str, bytes)) or not isinstance(targets, Sequence):
+            raise TypeError("`targets` must be a sequence of target names or None.")
+        if any(not isinstance(name, str) for name in targets):
+            raise TypeError("Every target name must be a string.")
+        requested = set(targets)
+        unknown = requested - set(self.problem.targets)
+        if unknown:
+            raise ValueError(f"Unknown targets: {', '.join(sorted(unknown))}.")
+        return tuple(name for name in self.problem.targets if name in requested)
 
-        variables = ensure_dataarray(
-            candidates.variables,
-            row_dim=CANDIDATE_DIM,
-            col_dim=VARIABLE_DIM,
-            label="variables",
-        )
-        expected_names = tuple(item.name for item in self.problem.variables)
-        if tuple(variables.coords[VARIABLE_DIM].values) != expected_names:
-            raise ValueError("Candidate variable labels must match problem variables.")
-        return variables
+    def _build_solver_inputs(
+        self, solver: Solver, candidates: list[Candidate],
+    ) -> np.ndarray:
+        """Build a batch in solver input order using variables and fixed inputs."""
+        fixed = {item.name: float(item.value) for item in self.problem.fixed_inputs}
+        rows = [
+            [candidate.variables[item.name] if item.name in candidate.variables
+             else fixed[item.name] for item in solver.inputs]
+            for candidate in candidates
+        ]
+        return np.asarray(rows, dtype=float).reshape(len(candidates), solver.n_inputs)
 
-    def _local_dict_from_dataarrays(
-        self,
-        *arrays: xr.DataArray,
-    ) -> dict[str, np.ndarray]:
-        context: dict[str, np.ndarray] = {}
-        for array in arrays:
-            context.update(
-                dataarray_to_local_dict(
-                    array,
-                    row_dim=array.dims[0],
-                    col_dim=array.dims[1],
-                    label=array.dims[1],
+    def _run_solver(
+        self, solver: Solver, inputs: np.ndarray, *, request_id: int | None = None,
+    ) -> np.ndarray:
+        """Execute and validate one solver call, optionally logging its outcome."""
+        started = perf_counter() if self.log is not None else None
+        error = None
+        try:
+            values = np.asarray(solver.solver_fn(inputs), dtype=float)
+            expected_shape = (len(inputs), solver.n_outputs)
+            if values.shape != expected_shape:
+                raise ValueError(
+                    f"Solver '{solver.name}' returned shape {values.shape}; "
+                    f"expected {expected_shape}."
                 )
-            )
-        return context
+            return values
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            # One record for either outcome; input preparation and result
+            # storage happen outside this method and are not timed.
+            if self.log is not None:
+                self.log.record(solver.name, len(inputs), perf_counter() - started, error,
+                                request_id=request_id)
+
+    def _run_solvers(
+        self, batches: list[tuple[Solver, list[Candidate]]], *, request_id: int | None = None,
+    ) -> None:
+        """Run each nonempty solver batch and save all outputs on its candidates."""
+        for solver, candidates in batches:
+            if not candidates:
+                continue
+            inputs = self._build_solver_inputs(solver, candidates)
+            values = self._run_solver(solver, inputs, request_id=request_id)
+            # Commit only after the complete batch has passed shape validation.
+            for candidate, row in zip(candidates, values):
+                candidate._store_results("outputs", {
+                    output.name: float(value)
+                    for output, value in zip(solver.outputs, row)
+                })
 
     def _evaluate_expressions(
-        self,
-        expressions,
-        context,
-        n_points: int,
-        item_dim: str,
-        candidate_labels,
-    ) -> xr.DataArray | None:
-        if not expressions:
-            return None
-        columns = []
+        self, expressions, candidates: list[Candidate], category: str,
+    ) -> None:
+        """Compute requested formulas only for candidates missing their values."""
+        fixed = {item.name: float(item.value) for item in self.problem.fixed_inputs}
+        constants = {item.name: float(item.value) for item in self.problem.constants}
         for expression in expressions:
+            batch = [candidate for candidate in candidates
+                     if expression.name not in candidate.evaluated[category]]
+            if not batch:
+                continue
+            # A formula's rows may have different other available outputs.
+            # Gather only symbols actually referenced by this expression.
+            contexts = [
+                {**candidate.variables, **fixed, **candidate.outputs, **constants}
+                for candidate in batch
+            ]
+            context = {
+                name: np.asarray([row[name] for row in contexts], dtype=float)
+                for name in self.expression_engine.referenced_symbols(expression)
+            }
             values = np.asarray(
-                self.expression_engine.evaluate(
-                    expression,
-                    local_dict=context,
-                ),
-                dtype=float,
+                self.expression_engine.evaluate(expression, local_dict=context), dtype=float,
             )
             if values.ndim == 0:
-                values = np.full(n_points, float(values))
-            if values.ndim != 1:
+                values = np.full(len(batch), float(values))
+            if values.shape != (len(batch),):
                 raise ValueError(
-                    f"Expression '{expression.name}' must evaluate to one dimension."
+                    f"Expression '{expression.name}' must have one value per candidate."
                 )
-            if values.size != n_points:
-                raise ValueError(
-                    f"Expression '{expression.name}' must have one value per "
-                    "solution point."
+            for candidate, value in zip(batch, values):
+                candidate._store_results(category, {expression.name: float(value)})
+
+    def evaluate(
+        self, candidates: Sequence[Candidate], *, targets: Sequence[str] | None = None,
+    ) -> list[Candidate]:
+        """Evaluate requested targets and update the supplied candidates in place.
+
+        Parameters
+        ----------
+        candidates:
+            Candidates belonging to this evaluator's exact Problem instance.
+            Each candidate may already contain a different subset of results.
+        targets:
+            Names from problem.targets. None requests all targets and all
+            model outputs; an empty sequence requests nothing. Repeated
+            target names are ignored. Previously evaluated values are reused.
+
+        Returns
+        -------
+        list[Candidate]
+            The same candidate objects in their original order, with results
+            accumulated. All outputs of executed solvers are saved, but only
+            requested expressions are evaluated. No results are shared between
+            distinct candidate objects, even if their variables are equal.
+
+        Raises
+        ------
+        ValueError
+            If a target is unknown or a candidate belongs to another problem.
+        TypeError
+            If candidates or targets have an invalid type.
+        """
+        selected_targets = self._select_targets(targets)
+        selected = set(selected_targets)
+        if isinstance(candidates, (str, bytes)) or not isinstance(candidates, Sequence):
+            raise TypeError("`candidates` must be a sequence of Candidate instances.")
+        result = list(candidates)
+        for candidate in result:
+            if not isinstance(candidate, Candidate):
+                raise TypeError("Every candidate must be a Candidate instance.")
+            if candidate.problem is not self.problem:
+                raise ValueError("Candidate belongs to a different problem.")
+        # The same object can occur more than once in the returned sequence;
+        # it must still enter each solver/expression batch at most once.
+        unique = list({id(candidate): candidate for candidate in result}.values())
+        groups = (
+            ("objectives", self.problem.objectives),
+            ("ineq_constraints", self.problem.ineq_constraints),
+            ("eq_constraints", self.problem.eq_constraints),
+        )
+        batches = {solver.name: [] for solver in self.problem.model.solvers}
+        for candidate in unique:
+            # First exclude targets already computed on this particular point.
+            pending = [
+                expression.name for category, expressions in groups
+                for expression in expressions
+                if expression.name in selected
+                and expression.name not in candidate.evaluated[category]
+            ]
+            required = {
+                solver.name for name in pending
+                for solver in self.problem.solvers_for_target(name)
+            }
+            for solver in self.problem.model.solvers:
+                if targets is not None and solver.name not in required:
+                    continue
+                # Available outputs let a newly requested formula bypass its
+                # solver even when that formula itself has never been evaluated.
+                if any(output.name not in candidate.evaluated["outputs"]
+                       for output in solver.outputs):
+                    batches[solver.name].append(candidate)
+
+        request_id = None
+        if self.log is not None:
+            # Include dependencies of already evaluated targets, otherwise a
+            # fully reused request would disappear from the requested counts.
+            requested_solvers = ({solver.name for solver in self.problem.model.solvers}
+                                 if targets is None else {
+                                     solver.name for name in selected
+                                     for solver in self.problem.solvers_for_target(name)})
+            counts = {}
+            for solver in self.problem.model.solvers:
+                if solver.name not in requested_solvers:
+                    continue
+                batch = batches[solver.name]
+                pending_ids = {id(candidate) for candidate in batch}
+                pending_rows = sum(id(candidate) in pending_ids for candidate in result)
+                counts[solver.name] = {
+                    "requested_points": len(result), "reused_points": len(result)-pending_rows,
+                    "duplicate_points": pending_rows-len(batch), "pending_points": len(batch),
+                }
+            request_id = self.log.begin_request(len(result), len(unique), selected_targets, counts)
+        try:
+            self._run_solvers([
+                (solver, batches[solver.name]) for solver in self.problem.model.solvers
+            ], request_id=request_id)
+            for category, expressions in groups:
+                self._evaluate_expressions(
+                    tuple(item for item in expressions if item.name in selected), unique, category,
                 )
-            columns.append(values)
-        return build_dataarray(
-            np.column_stack(columns),
-            col_labels=[expression.name for expression in expressions],
-            col_dim=item_dim,
-            row_labels=candidate_labels,
-            row_dim=CANDIDATE_DIM,
-        )
-
-    def build_full_inputs(self, variables: xr.DataArray) -> xr.DataArray:
-        """Build complete batched system inputs from variable values."""
-        fixed_inputs_by_name = {item.name: item for item in self.problem.fixed_inputs}
-        variable_names = {item.name for item in self.problem.variables}
-        candidate_labels = tuple(variables.coords[CANDIDATE_DIM].values)
-        input_columns = []
-        for input_name in (item.name for item in self.problem.inputs):
-            if input_name in variable_names:
-                input_columns.append(
-                    np.asarray(
-                        variables.sel({VARIABLE_DIM: input_name}).values,
-                        dtype=float,
-                    ).ravel()
-                )
-            else:
-                fixed_input = fixed_inputs_by_name[input_name]
-                input_columns.append(
-                    np.full(variables.sizes[CANDIDATE_DIM], fixed_input.value, dtype=float)
-                )
-        return build_dataarray(
-            values=np.column_stack(input_columns),
-            col_labels=[item.name for item in self.problem.inputs],
-            col_dim=INPUT_DIM,
-            row_labels=candidate_labels,
-            row_dim=CANDIDATE_DIM,
-        )
-
-    def _evaluate_system(self, inputs: xr.DataArray) -> xr.DataArray:
-        inputs = ensure_dataarray(
-            inputs,
-            row_dim=CANDIDATE_DIM,
-            col_dim=INPUT_DIM,
-            label="inputs",
-        )
-        if tuple(inputs.coords[INPUT_DIM].values) != tuple(
-            item.name for item in self.problem.inputs
-        ):
-            raise ValueError("Input labels must match system inputs.")
-
-        outputs = build_dataarray(
-            self.problem.system.system_fn(
-                dataarray_to_numpy2d(
-                    inputs,
-                    row_dim=CANDIDATE_DIM,
-                    col_dim=INPUT_DIM,
-                )
-            ),
-            col_labels=[item.name for item in self.problem.outputs],
-            col_dim=OUTPUT_DIM,
-            row_labels=tuple(inputs.coords[CANDIDATE_DIM].values),
-            row_dim=CANDIDATE_DIM,
-        )
-        if outputs.sizes[CANDIDATE_DIM] != inputs.sizes[CANDIDATE_DIM]:
-            raise ValueError("Outputs must have one row per input point.")
-        return outputs
-
-    def evaluate(self, candidates: Candidates) -> Evaluations:
-        """Return a new evaluated candidate batch."""
-        variables = self._ensure_variables(candidates)
-        inputs = self.build_full_inputs(variables)
-        n_points = int(variables.sizes[CANDIDATE_DIM])
-        outputs = self._evaluate_system(inputs)
-
-        context = self._local_dict_from_dataarrays(variables, outputs)
-        context.update(
-            {item.name: float(item.value) for item in self.problem.fixed_inputs}
-        )
-        context.update({item.name: float(item.value) for item in self.problem.constants})
-        objectives = self._evaluate_expressions(
-            self.problem.objectives,
-            context,
-            n_points,
-            OBJECTIVE_DIM,
-            tuple(inputs.coords[CANDIDATE_DIM].values),
-        )
-        ineq_constraints = self._evaluate_expressions(
-            self.problem.ineq_constraints,
-            context,
-            n_points,
-            INEQUALITY_DIM,
-            tuple(inputs.coords[CANDIDATE_DIM].values),
-        )
-        eq_constraints = self._evaluate_expressions(
-            self.problem.eq_constraints,
-            context,
-            n_points,
-            EQUALITY_DIM,
-            tuple(inputs.coords[CANDIDATE_DIM].values),
-        )
-
-        return Evaluations(
-            inputs=inputs,
-            outputs=outputs,
-            variables=variables,
-            objectives=objectives,
-            ineq_constraints=ineq_constraints,
-            eq_constraints=eq_constraints,
-        )
+        except Exception as exc:
+            if self.log is not None:
+                self.log.finish_request(request_id, f"{type(exc).__name__}: {exc}")
+            raise
+        else:
+            if self.log is not None:
+                self.log.finish_request(request_id)
+        return result
 
 
-def evaluate(problem: Problem, candidates: Candidates) -> Evaluations:
-    """Evaluate candidate points for a problem."""
-    return Evaluator(problem).evaluate(candidates)
+def evaluate(
+    problem: Problem, candidates: Sequence[Candidate], *, targets: Sequence[str] | None = None,
+    log: Log | None = None,
+) -> list[Candidate]:
+    """Update candidates and optionally log requests linked to solver calls.
+
+    See Evaluator.evaluate() for target selection and candidate reuse behavior.
+    """
+    return Evaluator(problem, log=log).evaluate(candidates, targets=targets)

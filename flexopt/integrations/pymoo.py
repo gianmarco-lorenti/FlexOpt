@@ -3,29 +3,38 @@
 from __future__ import annotations
 
 import numpy as np
-from pymoo.core.problem import ElementwiseProblem
+from pymoo.core.problem import Problem as PymooBaseProblem
 
-from flexopt.core import Problem, System
-from flexopt.core.evaluation import (
-    CANDIDATE_DIM,
-    INPUT_DIM,
-    OUTPUT_DIM,
-    VARIABLE_DIM,
-)
-from flexopt.core.evaluation.arrays import (
-    build_dataarray,
-    dataarray_row_to_dict,
-)
-from flexopt.core.evaluation.data import Candidates
+from flexopt.core import Archive, Log, Problem as FlexOptProblem, Model
+from flexopt.core.evaluation.data import Candidate
 from flexopt.core.evaluation.evaluator import Evaluator
 
 
-class PymooProblem(ElementwiseProblem):
-    """Elementwise pymoo problem built from a FlexOpt Problem description."""
+class PymooProblem(PymooBaseProblem):
+    """Batched pymoo problem with optional candidate recording and reuse.
 
-    def __init__(self, problem: Problem):
+    archive stores candidate references even with use_cache=False. With
+    use_cache=True, candidates at identical variable values are reused; an
+    archive is created when none is supplied. Only solver execution is skipped:
+    pymoo's requests, evaluation flags and n_eval accounting remain its own.
+    log optionally records actual solver calls through the FlexOpt evaluator.
+    """
+
+    def __init__(self, problem: FlexOptProblem, *, archive: Archive | None = None,
+                 use_cache: bool = False, log: Log | None = None):
+        if not isinstance(problem, FlexOptProblem):
+            raise TypeError("`problem` must be a FlexOpt Problem instance.")
+        if not isinstance(use_cache, bool):
+            raise TypeError("`use_cache` must be a bool.")
+        if archive is not None:
+            if not isinstance(archive, Archive):
+                raise TypeError("`archive` must be an Archive instance or None.")
+            if archive.problem is not problem:
+                raise ValueError("Archive belongs to a different problem.")
         self.problem = problem
-        self.evaluator = Evaluator(problem)
+        self.archive = Archive(problem) if archive is None and use_cache else archive
+        self.use_cache = use_cache
+        self.evaluator = Evaluator(problem, log=log)
 
         self.variables = list(problem.variables)
 
@@ -41,41 +50,59 @@ class PymooProblem(ElementwiseProblem):
             xu=xu,
         )
 
-    def _evaluate(self, x, out, *args, **kwargs):
-        variables = build_dataarray(
-            np.asarray(x, dtype=float),
-            col_labels=[item.name for item in self.problem.variables],
-            col_dim=VARIABLE_DIM,
-            row_labels=(0,),
-            row_dim=CANDIDATE_DIM,
-        )
-        evaluated = self.evaluator.evaluate(Candidates(variables=variables))
+    def _get_candidates(self, X: np.ndarray) -> list[Candidate]:
+        """Record fresh candidates or reuse exact points according to adapter policy."""
+        names = [item.name for item in self.problem.variables]
+        candidates = []
+        for row in X:
+            variables = dict(zip(names, row))
+            candidate = self.archive.get(variables) if self.use_cache else None
+            if candidate is None:
+                candidate = Candidate(self.problem, variables)
+                if self.archive is not None:
+                    self.archive.add(candidate)
+            candidates.append(candidate)
+        return candidates
 
-        out["F"] = evaluated.objectives.isel(candidate=0).values
+    def _evaluate(self, X, out, *args, **kwargs):
+        X = np.asarray(X, dtype=float)
+        if X.ndim == 1:
+            X = X.reshape(1, -1)
+        if X.ndim != 2 or X.shape[1] != self.problem.n_variables:
+            raise ValueError("X must have one column per problem variable.")
+        candidates = self._get_candidates(X)
+        self.evaluator.evaluate(candidates)
+
+        # Reconstruct optimizer matrices in problem declaration order, regardless
+        # of the order in which individual candidate results were accumulated.
+        def collect(category, quantities):
+            names = [item.name for item in quantities]
+            return np.asarray([
+                [getattr(candidate, category)[name] for name in names]
+                for candidate in candidates
+            ], dtype=float).reshape(len(candidates), len(names))
+
+        out["F"] = collect("objectives", self.problem.objectives)
         if self.problem.has_ineq_constraints:
-            out["G"] = evaluated.ineq_constraints.isel(candidate=0).values
+            out["G"] = collect("ineq_constraints", self.problem.ineq_constraints)
         if self.problem.has_eq_constraints:
-            out["H"] = evaluated.eq_constraints.isel(candidate=0).values
+            out["H"] = collect("eq_constraints", self.problem.eq_constraints)
 
-        out["details"] = {
-            "inputs": dataarray_row_to_dict(
-                evaluated.inputs,
-                row_dim=CANDIDATE_DIM,
-                col_dim=INPUT_DIM,
-            ),
-            "outputs": dataarray_row_to_dict(
-                evaluated.outputs,
-                row_dim=CANDIDATE_DIM,
-                col_dim=OUTPUT_DIM,
-            ),
-        }
+        fixed = {item.name: float(item.value) for item in self.problem.fixed_inputs}
+        out["inputs"] = np.asarray([
+            [candidate.variables[item.name] if item.name in candidate.variables
+             else fixed[item.name] for item in self.problem.inputs]
+            for candidate in candidates
+        ], dtype=float).reshape(len(candidates), len(self.problem.inputs))
+        out["outputs"] = collect("outputs", self.problem.outputs)
 
 
-def build(problem: Problem, system: System | None = None) -> PymooProblem:
+def build(problem: FlexOptProblem, model: Model | None = None, *, archive: Archive | None = None,
+          use_cache: bool = False, log: Log | None = None) -> PymooProblem:
     """Transform a core Problem into a pymoo problem."""
-    if system is not None and problem.system != system:
-        raise ValueError("`problem.system` must match the passed `system`.")
-    return PymooProblem(problem=problem)
+    if model is not None and problem.model != model:
+        raise ValueError("`problem.model` must match the passed `model`.")
+    return PymooProblem(problem=problem, archive=archive, use_cache=use_cache, log=log)
 
 
 __all__ = ["PymooProblem", "build"]

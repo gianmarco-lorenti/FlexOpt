@@ -1,99 +1,79 @@
-"""Runtime containers for candidate and evaluated batches."""
+"""Individual candidates and their accumulated evaluation results."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
-import xarray as xr
-
-from flexopt.core._validation import (
-    validate_name,
-    validate_unique_values,
-)
-from flexopt.core.evaluation import (
-    CANDIDATE_DIM,
-    EQUALITY_DIM,
-    INEQUALITY_DIM,
-    INPUT_DIM,
-    OBJECTIVE_DIM,
-    OUTPUT_DIM,
-    VARIABLE_DIM,
-)
-from flexopt.core.evaluation.arrays import (
-    ensure_dataarray,
-)
+from flexopt.core._validation import validate_numeric_scalar
+from flexopt.core.problem import Problem
 
 
-def _validate_string_labels(labels: object, *, label: str) -> tuple[str, ...]:
-    labels = tuple(labels)
-    validated = tuple(validate_name(item) for item in labels)
-    return validate_unique_values(validated, label=label)
+@dataclass(eq=False)
+class Candidate:
+    """Represent one design point and the results computed for it.
 
+    Parameters
+    ----------
+    problem:
+        Problem defining the variables, fixed inputs and target expressions.
+        Results belong to this problem; an evaluator for another problem
+        cannot reuse this candidate.
+    variables:
+        Values of the optimization variables, keyed by name. Copied and
+        normalized to floats at initialization. Treat these values and the
+        problem reference as unchanged for the candidate's lifetime; create
+        another candidate to represent a different design point.
 
-@dataclass(frozen=True)
-class Candidates:
-    """Store candidate decision points."""
+    Attributes
+    ----------
+    outputs:
+        Numerical outputs returned by executed solvers.
+    objectives:
+        Values of requested objective expressions.
+    ineq_constraints:
+        Values of requested inequality constraint expressions.
+    eq_constraints:
+        Values of requested equality constraint expressions.
+    evaluated:
+        Dictionary of sets with the same four category names above. Each set
+        contains names whose values have been computed and saved. The
+        evaluator updates values and their corresponding sets together.
 
-    variables: xr.DataArray
+    Notes
+    -----
+    Results start empty and accumulate in place across evaluations. Different
+    candidates can have different evaluated outputs and targets. Input/result
+    dictionaries are not protected against manual mutation.
+    """
 
-    @property
-    def n_points(self) -> int:
-        """Number of candidate points stored in the batch."""
-        return int(self.variables.sizes[CANDIDATE_DIM])
-
-    def __post_init__(self) -> None:
-        variables = ensure_dataarray(
-            self.variables,
-            row_dim=CANDIDATE_DIM,
-            col_dim=VARIABLE_DIM,
-            label="variables",
-        )
-        validate_unique_values(tuple(variables.coords[CANDIDATE_DIM].values), label=CANDIDATE_DIM)
-        _validate_string_labels(variables.coords[VARIABLE_DIM].values, label=VARIABLE_DIM)
-        object.__setattr__(self, "variables", variables)
-
-
-@dataclass(frozen=True)
-class Evaluations(Candidates):
-    """Store candidates enriched with inputs, outputs, and evaluation values."""
-
-    inputs: xr.DataArray
-    outputs: xr.DataArray
-    objectives: xr.DataArray
-    ineq_constraints: xr.DataArray | None = None
-    eq_constraints: xr.DataArray | None = None
+    problem: Problem
+    variables: dict[str, float]
+    outputs: dict[str, float] = field(init=False, default_factory=dict)
+    objectives: dict[str, float] = field(init=False, default_factory=dict)
+    ineq_constraints: dict[str, float] = field(init=False, default_factory=dict)
+    eq_constraints: dict[str, float] = field(init=False, default_factory=dict)
+    evaluated: dict[str, set[str]] = field(init=False, default_factory=lambda: {
+        "outputs": set(),
+        "objectives": set(),
+        "ineq_constraints": set(),
+        "eq_constraints": set(),
+    })
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        """Validate variable coverage and copy values in problem order."""
+        if not isinstance(self.problem, Problem):
+            raise TypeError("`problem` must be a Problem instance.")
+        if not isinstance(self.variables, Mapping):
+            raise TypeError("`variables` must be a mapping from names to scalar values.")
+        names = tuple(item.name for item in self.problem.variables)
+        if set(self.variables) != set(names):
+            raise ValueError("Candidate variable names must match problem variables.")
+        for name in names:
+            validate_numeric_scalar(self.variables[name], label=f"Variable '{name}'")
+        self.variables = {name: float(self.variables[name]) for name in names}
 
-        candidate_labels = tuple(self.variables.coords[CANDIDATE_DIM].values)
-        for attribute, item_dim in (
-            ("inputs", INPUT_DIM),
-            ("outputs", OUTPUT_DIM),
-            ("objectives", OBJECTIVE_DIM),
-            ("ineq_constraints", INEQUALITY_DIM),
-            ("eq_constraints", EQUALITY_DIM),
-        ):
-            value = getattr(self, attribute)
-            if value is None:
-                if attribute in {"inputs", "outputs", "objectives"}:
-                    raise TypeError(f"`{attribute}` must be a DataArray instance.")
-                continue
-
-            array = ensure_dataarray(
-                value,
-                row_dim=CANDIDATE_DIM,
-                col_dim=item_dim,
-                label=attribute,
-            )
-            validate_unique_values(tuple(array.coords[CANDIDATE_DIM].values), label=CANDIDATE_DIM)
-            _validate_string_labels(array.coords[item_dim].values, label=item_dim)
-            if array.sizes[CANDIDATE_DIM] != self.n_points:
-                raise ValueError(
-                    f"`{attribute}` must have the same number of points as `variables`."
-                )
-            if tuple(array.coords[CANDIDATE_DIM].values) != candidate_labels:
-                raise ValueError(
-                    f"`{attribute}` must share the same `{CANDIDATE_DIM}` labels as `variables`."
-                )
-            object.__setattr__(self, attribute, array)
+    def _store_results(self, category: str, values: dict[str, float]) -> None:
+        """Save values before marking their names as evaluated."""
+        getattr(self, category).update(values)
+        self.evaluated[category].update(values)

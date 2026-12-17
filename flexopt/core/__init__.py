@@ -2,10 +2,11 @@
 
 from flexopt.core.evaluation import (
     CANDIDATE_DIM,
-    Candidates,
+    Candidate,
+    Archive,
+    Log,
     EQUALITY_DIM,
     Evaluator,
-    Evaluations,
     EXPRESSION_BACKENDS,
     ExpressionBackend,
     ExpressionEngine,
@@ -31,9 +32,12 @@ from flexopt.core.expressions import (
 )
 from flexopt.core.problem import Problem
 from flexopt.core.quantities import Bounds, Constant, FixedInput, Symbol, Variable
-from flexopt.core.system import System
+from flexopt.core.model import Model
+
+from flexopt.core.solver import Solver
 
 __all__ = [
+    "Solver",
     "Bounds",
     "evaluate",
     "Evaluator",
@@ -59,11 +63,12 @@ __all__ = [
     "dataarray_labels",
     "dataarray_row_to_dict",
     "Problem",
-    "Candidates",
-    "Evaluations",
+    "Candidate",
+    "Archive",
+    "Log",
     "Symbol",
     "Variable",
     "FixedInput",
     "Constant",
-    "System",
+    "Model",
 ]

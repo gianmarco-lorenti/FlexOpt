@@ -1,4 +1,4 @@
-"""Registry for user-provided system models."""
+"""Registry for user-provided solver callables."""
 
 from __future__ import annotations
 
@@ -7,20 +7,20 @@ from collections.abc import Callable
 import numpy as np
 
 
-SystemCallable = Callable[[np.ndarray], np.ndarray]
+SolverCallable = Callable[[np.ndarray], np.ndarray]
 
-_SYSTEMS: dict[str, SystemCallable] = {}
+_SOLVERS: dict[str, SolverCallable] = {}
 
 
-def register_system(name: str, system_fn: SystemCallable) -> None:
+def register_solver(name: str, solver_fn: SolverCallable) -> None:
     """Register a callable that maps input arrays to output arrays."""
-    _SYSTEMS[name] = system_fn
+    _SOLVERS[name] = solver_fn
 
 
-def get_system(name: str) -> SystemCallable:
-    """Return a registered system callable."""
+def get_solver(name: str) -> SolverCallable:
+    """Return a registered solver callable."""
     try:
-        return _SYSTEMS[name]
+        return _SOLVERS[name]
     except KeyError as exc:
-        known = ", ".join(sorted(_SYSTEMS)) or "<none>"
-        raise KeyError(f"Unknown system '{name}'. Registered systems: {known}") from exc
+        known = ", ".join(sorted(_SOLVERS)) or "<none>"
+        raise KeyError(f"Unknown solver '{name}'. Registered solvers: {known}") from exc
