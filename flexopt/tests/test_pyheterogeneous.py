@@ -7,9 +7,13 @@ import numpy as np
 from flexopt import Archive, Log
 from flexopt.build import build_model, build_problem, build_solver
 from flexopt.integrations import build
-from pyheterogeneous.core.evaluator import HeterogeneousExpensiveEvaluator
-from pyheterogeneous.core.problem import HeterogeneousExpensiveProblem
-from pyheterogeneous.core.scheduler import SynchronousScheduler
+
+try:
+    from pyheterogeneous.core.evaluator import HeterogeneousExpensiveEvaluator
+    from pyheterogeneous.core.problem import HeterogeneousExpensiveProblem
+    from pyheterogeneous.core.scheduler import SynchronousScheduler
+except ImportError as exc:  # pyheterogeneous is not a dependency of flexopt
+    raise unittest.SkipTest(f"pyheterogeneous is not installed: {exc}") from exc
 from pymoo.core.population import Population
 
 

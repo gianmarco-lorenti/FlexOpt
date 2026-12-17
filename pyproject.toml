@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flexopt"
+version = "0.2.0"
+description = "Config-driven optimization problems over black-box solvers."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Gianmarco Lorenti" }]
+requires-python = ">=3.12"
+# pymoo is required, not optional: flexopt/__init__ imports the integrations
+# registry, which imports the pymoo adapter eagerly.
+dependencies = [
+    "numpy>=2.0",
+    "numexpr>=2.10",
+    "xarray>=2024.1",
+    "PyYAML>=6.0",
+    "pymoo>=0.6.1",
+]
+
+[project.optional-dependencies]
+benchmarks = ["joblib>=1.3"]
+
+[project.urls]
+Repository = "https://github.com/gianmarco-lorenti/FlexOpt"
+
+[tool.setuptools.packages.find]
+include = ["flexopt*"]
